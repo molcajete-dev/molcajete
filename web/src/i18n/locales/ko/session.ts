@@ -105,6 +105,12 @@ export const koSession = {
   'session.menu.showKeyBarDescription':
     '현재 세션 동안 화면 아래에 Esc, Tab, Cmd, Ctrl, Alt, Shift 및 방향키 바를 표시합니다.',
   'session.menu.inputHeading': '입력',
+  'session.menu.captureKeyboard': '키보드 캡처 (전체 화면)',
+  'session.menu.captureKeyboardDescMac':
+    'Cmd+W, Cmd+T, Cmd+N, Cmd+Q 같은 브라우저 단축키를 원격 세션으로 전달합니다. 전체 화면을 나가려면 Esc 키를 길게 누르세요. Cmd+Tab, Cmd+Space 같은 시스템 단축키는 macOS가 계속 처리할 수 있습니다.',
+  'session.menu.captureKeyboardDescOther':
+    'Ctrl+W, Ctrl+T, Ctrl+N 같은 브라우저 단축키를 원격 세션으로 전달합니다. 전체 화면을 나가려면 Esc 키를 길게 누르세요.',
+  'session.menu.captureKeyboardFailedToast': '키보드 단축키 캡처를 위해 전체 화면으로 전환할 수 없습니다.',
   'session.menu.toolsHeading': '세션 도구',
   'session.menu.remoteComposition': '원격 컴퓨터에서 한글 조합',
   'session.menu.remoteCompositionDescMac':
@@ -152,6 +158,12 @@ export const koSession = {
   'session.guide.menuTitle': '세션 메뉴',
   'session.guide.menuSubtitle': '클립보드, 화면 배율, 키보드 옵션 및 연결 끊기 기능입니다.',
   'session.guide.copyPasteHeading': '복사 및 붙여넣기',
+  'session.guide.captureKeyboardHeading': '브라우저 단축키',
+  'session.guide.captureKeyboardWay':
+    '세션 메뉴에서 키보드 캡처 (전체 화면)를 켜면 {shortcut} 같은 단축키가 원격 세션으로 전달됩니다.',
+  'session.guide.exitCaptureWayMac':
+    '이 키를 길게 누르면 전체 화면을 나갑니다. Cmd+Tab, Cmd+Space 같은 시스템 단축키는 macOS가 계속 처리할 수 있습니다.',
+  'session.guide.exitCaptureWayOther': '이 키를 길게 누르면 전체 화면을 나갑니다.',
   'session.guide.gotIt': '확인',
   'session.guide.menuButtonWay': '화면의 메뉴 버튼을 클릭하세요. 편한 위치로 드래그해 옮길 수 있습니다.',
   'session.guide.menuShortcutWay': '또는 이 세 키를 동시에 누르세요.',

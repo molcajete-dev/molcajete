@@ -32,6 +32,7 @@ const CTRL = 0xffe3;
 const ALT = 0xffe9;
 const SHIFT = 0xffe1;
 const SUPER = 0xffeb;
+const ESCAPE = 0xff1b;
 const TAB = 0xff09;
 const ALT_GRAPH = 0xfe03;
 const tap = (keysym) => [`${keysym} down`, `${keysym} up`];
@@ -457,6 +458,113 @@ for (const mode of ["worker", "main"]) {
   };
   await page.evaluate(() => window.session.focus());
   await page.mouse.move(100, 100);
+  // Locked reserved shortcuts (Cmd+W/T/N/Q, Ctrl+W, Escape) reach the remote
+  // host in desktop mode, and terminal copy/paste still intercepts its own
+  // shortcut without forwarding 'c'/'v' as plain shortcuts.
+  for (const [letter, code] of [
+    ["w", "KeyW"],
+    ["t", "KeyT"],
+    ["n", "KeyN"],
+    ["q", "KeyQ"],
+  ]) {
+    assert.deepEqual(
+      await sent(async () => {
+        await dispatch("keydown", "Meta", "MetaLeft", { location: 1, metaKey: true });
+        await dispatch("keydown", letter, code, { metaKey: true });
+        await dispatch("keyup", letter, code, { metaKey: true });
+        await dispatch("keyup", "Meta", "MetaLeft", { location: 1 });
+      }),
+      [`${SUPER} down`, ...typed(letter), `${SUPER} up`],
+      `${mode}: Meta+${letter.toUpperCase()} reaches the remote session`,
+    );
+  }
+  assert.deepEqual(
+    await sent(async () => {
+      await dispatch("keydown", "Control", "ControlLeft", { location: 1, ctrlKey: true });
+      await dispatch("keydown", "w", "KeyW", { ctrlKey: true });
+      await dispatch("keyup", "w", "KeyW", { ctrlKey: true });
+      await dispatch("keyup", "Control", "ControlLeft", { location: 1 });
+    }),
+    [`${CTRL} down`, ...typed("w"), `${CTRL} up`],
+    `${mode}: Ctrl+W reaches the remote session`,
+  );
+  assert.deepEqual(
+    await sent(async () => {
+      await dispatch("keydown", "Escape", "Escape");
+      await dispatch("keyup", "Escape", "Escape");
+    }),
+    tap(ESCAPE),
+    `${mode}: Escape reaches the remote session`,
+  );
+
+  // Terminal mode: Meta+W / Ctrl+W still reaches the remote terminal while
+  // terminal copy and paste shortcuts stay handled locally.
+  await terminal(true);
+  assert.deepEqual(
+    await sent(async () => {
+      await dispatch("keydown", "Meta", "MetaLeft", { location: 1, metaKey: true });
+      await dispatch("keydown", "w", "KeyW", { metaKey: true });
+      await dispatch("keyup", "w", "KeyW", { metaKey: true });
+      await dispatch("keyup", "Meta", "MetaLeft", { location: 1 });
+    }),
+    [`${SUPER} down`, ...typed("w"), `${SUPER} up`],
+    `${mode}: Meta+W reaches the remote terminal`,
+  );
+  assert.deepEqual(
+    await sent(async () => {
+      await dispatch("keydown", "Control", "ControlLeft", { location: 1, ctrlKey: true });
+      await dispatch("keydown", "w", "KeyW", { ctrlKey: true });
+      await dispatch("keyup", "w", "KeyW", { ctrlKey: true });
+      await dispatch("keyup", "Control", "ControlLeft", { location: 1 });
+    }),
+    [`${CTRL} down`, ...typed("w"), `${CTRL} up`],
+    `${mode}: Ctrl+W reaches the remote terminal`,
+  );
+  await page.evaluate(() => window.session.call("debug_feed", "9.clipboard,1.0,10.text/plain;4.blob,1.0,4.aGVs;3.end,1.0;"));
+  const termMod = isMac ? { metaKey: true } : { ctrlKey: true, shiftKey: true };
+  const termModDown = async () => {
+    if (isMac) {
+      await dispatch("keydown", "Meta", "MetaLeft", { location: 1, metaKey: true });
+    } else {
+      await dispatch("keydown", "Control", "ControlLeft", { location: 1, ctrlKey: true });
+      await dispatch("keydown", "Shift", "ShiftLeft", { location: 1, ctrlKey: true, shiftKey: true });
+    }
+  };
+  const termModUp = async () => {
+    if (isMac) {
+      await dispatch("keyup", "Meta", "MetaLeft", { location: 1 });
+    } else {
+      await dispatch("keyup", "Shift", "ShiftLeft", { location: 1, ctrlKey: true });
+      await dispatch("keyup", "Control", "ControlLeft", { location: 1 });
+    }
+  };
+  const copySent = await sent(async () => {
+    await termModDown();
+    await dispatch("keydown", "c", "KeyC", termMod);
+    await dispatch("keyup", "c", "KeyC", termMod);
+    await termModUp();
+  });
+  assert.equal(copySent.includes("99 down"), false, `${mode}: terminal copy shortcut does not send 'c' down`);
+  const pasteSent = await sent(async () => {
+    await termModDown();
+    await dispatch("keydown", "v", "KeyV", termMod);
+    await page.evaluate(() => {
+      const dt = new DataTransfer();
+      dt.setData("text/plain", "hi");
+      document
+        .querySelector("textarea")
+        .dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    await dispatch("keyup", "v", "KeyV", termMod);
+    await termModUp();
+  });
+  assert.equal(pasteSent.includes("118 down"), false, `${mode}: terminal paste shortcut does not send 'v' down`);
+  assert.ok(
+    pasteSent.includes("86 down") && pasteSent.includes("86 up"),
+    `${mode}: terminal paste sends Ctrl+Shift+V via paste_text`,
+  );
+  await terminal(false);
+
   assert.deepEqual(await sent(() => key("rawKeyDown", "Shift", "ShiftLeft", 8)), ["65505 down"]);
   await compose("KeyR", "ㄱ");
   await compose("KeyK", "가");

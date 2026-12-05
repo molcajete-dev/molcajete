@@ -104,6 +104,12 @@ export const enSession = {
   'session.menu.showKeyBarDescription':
     'Esc, Tab, Cmd, Ctrl, Alt, Shift and the arrow keys in a bar under the screen, for this session only.',
   'session.menu.inputHeading': 'Input',
+  'session.menu.captureKeyboard': 'Capture keyboard (full screen)',
+  'session.menu.captureKeyboardDescMac':
+    'Sends browser shortcuts such as Cmd+W, Cmd+T, Cmd+N and Cmd+Q to the remote session. Hold Esc to exit full screen. System shortcuts such as Cmd+Tab and Cmd+Space may still be handled by macOS.',
+  'session.menu.captureKeyboardDescOther':
+    'Sends browser shortcuts such as Ctrl+W, Ctrl+T and Ctrl+N to the remote session. Hold Esc to exit full screen.',
+  'session.menu.captureKeyboardFailedToast': 'Could not enter full screen to capture keyboard shortcuts.',
   'session.menu.toolsHeading': 'Session',
   'session.menu.remoteComposition': 'Compose Korean on the remote computer',
   'session.menu.remoteCompositionDescMac':
@@ -151,6 +157,12 @@ export const enSession = {
   'session.guide.menuTitle': 'The session menu',
   'session.guide.menuSubtitle': 'Clipboard, display scale, keyboard options and disconnecting.',
   'session.guide.copyPasteHeading': 'Copy and paste',
+  'session.guide.captureKeyboardHeading': 'Browser shortcuts',
+  'session.guide.captureKeyboardWay':
+    'Turn on Capture keyboard (full screen) in the session menu to send shortcuts like {shortcut} to the remote session.',
+  'session.guide.exitCaptureWayMac':
+    'Hold this key to exit full screen. System shortcuts like Cmd+Tab and Cmd+Space may still be handled by macOS.',
+  'session.guide.exitCaptureWayOther': 'Hold this key to exit full screen.',
   'session.guide.gotIt': 'Got it',
   'session.guide.menuButtonWay':
     'Click the menu button on the screen. Drag it wherever it is out of your way.',

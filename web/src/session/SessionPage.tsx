@@ -51,6 +51,7 @@ import {ActiveTransfers} from './TransferList';
 import DropOverlay from './DropOverlay';
 import {useFileDrop} from './useFileDrop';
 import {claimResumeId, reconnectDelay, type ResumeClaim} from './resume';
+import {toggleKeyboardCapture, useBeforeUnload, useKeyboardCapture} from './useKeyboardCapture';
 
 const styles = stylex.create({
   // The remote screen, and under it the terminal key bar when it shows.
@@ -346,6 +347,16 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
 
   const {status} = session;
   const isConnected = status.kind === 'connected';
+  const keyboardCapture = useKeyboardCapture(isConnected);
+  useBeforeUnload(isConnected);
+  const canCaptureKeyboard = keyboardCapture.isSupported && !restrictions.readOnly;
+  const onKeyboardCaptureChange = (capture: boolean) =>
+    toggleKeyboardCapture(
+      capture,
+      keyboardCapture,
+      () => setMenuOpen(false),
+      () => showToast({body: t('session.menu.captureKeyboardFailedToast'), type: 'error'}),
+    );
   const hasKeyBar = wantsKeyBar && isConnected;
   const visibleFrame = useVisibleFrame(hasKeyBar);
   const keyboardOpen = visibleFrame !== null && isKeyboardOpen(visibleFrame.height, window.innerHeight);
@@ -450,6 +461,7 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
       {isConnected && isGuideDue && !session.required && !isMenuOpen && (
         <SessionGuide
           terminal={terminal ? {hasLinks: hasLinks(protocol), isTouch: hasKeyBar} : null}
+          canCaptureKeyboard={canCaptureKeyboard}
           onDismiss={dismissGuide}
         />
       )}
@@ -515,6 +527,8 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
             setDesktopKeyBarOverride({connectionId, show: shows});
           }
         }}
+        keyboardCapture={canCaptureKeyboard ? keyboardCapture.isActive : null}
+        onKeyboardCaptureChange={onKeyboardCaptureChange}
         fullScreenVideo={session.videoMode === null ? null : session.videoMode === 'full-screen'}
         onFullScreenVideoChange={isFullScreen =>
           client()?.send_argv('video-mode', isFullScreen ? 'full-screen' : 'auto')
@@ -529,6 +543,7 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
           // Ends the session itself: a tunnel that merely closes leaves it
           // held for this browser to come back.
           setMenuOpen(false);
+          void keyboardCapture.exit();
           client()?.disconnect();
           if (!isTicket) leave();
         }}

@@ -44,6 +44,7 @@ export function sessionMenuIndicators({
   isTerminal,
   scaleMode,
   fullScreenVideo,
+  keyboardCapture = false,
   activeTransfers,
   shared,
 }: {
@@ -53,6 +54,7 @@ export function sessionMenuIndicators({
   isTerminal: boolean;
   scaleMode: 'fit' | 'native';
   fullScreenVideo: boolean | null;
+  keyboardCapture?: boolean;
   activeTransfers: number;
   shared: SharedSession | null;
 }): SessionMenuIndicators {
@@ -60,7 +62,10 @@ export function sessionMenuIndicators({
     controlsAttention:
       clipboardSync && canPaste && (clipboardReadAccess === 'prompt' || clipboardReadAccess === 'denied'),
     activeTransfers,
-    displayOverrides: (!isTerminal && scaleMode === 'native' ? 1 : 0) + (fullScreenVideo === true ? 1 : 0),
+    displayOverrides:
+      (!isTerminal && scaleMode === 'native' ? 1 : 0) +
+      (fullScreenVideo === true ? 1 : 0) +
+      (keyboardCapture ? 1 : 0),
     isRecording: Boolean(shared?.recording.active),
     shareCount: (shared?.participants.length ?? 0) + (shared?.links.length ?? 0),
   };

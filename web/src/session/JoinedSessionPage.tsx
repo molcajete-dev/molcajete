@@ -24,10 +24,11 @@ import {useMenuShortcut} from './useMenuShortcut';
 import {useClipboardSync} from './useClipboardSync';
 import StatusOverlay from './StatusOverlay';
 import SessionMenuButton from './SessionMenuButton';
-import {FullScreenVideoSwitch, type ScaleMode} from './SessionMenu';
+import {FullScreenVideoSwitch, KeyboardCaptureSwitch, type ScaleMode} from './SessionMenu';
 import ClipboardSection from './ClipboardSection';
 import {CornerBadges, RecordingBadge} from './SessionBadges';
 import {REFRESH_MS, sharingApi} from './sharing';
+import {toggleKeyboardCapture, useBeforeUnload, useKeyboardCapture} from './useKeyboardCapture';
 
 const styles = stylex.create({
   frame: {
@@ -138,6 +139,7 @@ function useRecordingNotice(isRecorded: boolean) {
 export default function JoinedSessionPage({kind, id}: JoinTarget) {
   useSessionSurface();
   const t = useT();
+  const showToast = useToast();
   const displayRef = useRef<HTMLDivElement>(null);
   const [session, dispatch] = useSessionEvents();
   const joined = useJoined({kind, id});
@@ -193,6 +195,16 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
 
   const isConnected = session.status.kind === 'connected';
   const canControl = joined !== null && !joined.readOnly;
+  const keyboardCapture = useKeyboardCapture(isConnected);
+  useBeforeUnload(isConnected);
+  const canCaptureKeyboard = canControl && keyboardCapture.isSupported;
+  const onKeyboardCaptureChange = (capture: boolean) =>
+    toggleKeyboardCapture(
+      capture,
+      keyboardCapture,
+      () => setMenuOpen(false),
+      () => showToast({body: t('session.menu.captureKeyboardFailedToast'), type: 'error'}),
+    );
   const sendClipboardRef = useRef((_text: string) => {});
   const onAutoSendClipboard = useCallback((text: string) => sendClipboardRef.current(text), []);
   const {readAccess, requestReadAccess, noteManualSend} = useClipboardSync({
@@ -322,13 +334,32 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
                     />
                   )}
                 </VStack>
+                {canCaptureKeyboard && (
+                  <>
+                    <Divider />
+                    <VStack gap={4}>
+                      <Heading level={3}>{t('session.menu.inputHeading')}</Heading>
+                      <KeyboardCaptureSwitch
+                        value={keyboardCapture.isActive}
+                        onChange={onKeyboardCaptureChange}
+                      />
+                    </VStack>
+                  </>
+                )}
               </VStack>
             </LayoutContent>
           }
           footer={
             <LayoutFooter>
               <HStack gap={2} hAlign="end">
-                <Button label={t('session.joined.leave')} variant="destructive" onClick={leave} />
+                <Button
+                  label={t('session.joined.leave')}
+                  variant="destructive"
+                  onClick={() => {
+                    void keyboardCapture.exit();
+                    leave();
+                  }}
+                />
               </HStack>
             </LayoutFooter>
           }
