@@ -77,6 +77,7 @@ Press **Ctrl+Alt+Shift** (or tap the menu button) to open the session menu:
   - **Fit**: *Fit to window* scales the remote screen down to fit without enlarging; *Native (1:1)* displays one remote pixel per device pixel.
   - **Stream the whole screen as video**: shown when video mode is available (VNC/RDP with `molcajeted` and a supported browser video codec, unless `force-lossless` is set). Switches the session between busy-area detection (`auto`) and full-screen video (`full-screen`) for games, CAD, or 3D viewports.
   - **Show key bar**: toggles the bottom modifier/navigation key bar for the current desktop session.
+  - **Capture keyboard (full screen)**: shown on desktop Chromium browsers that support the Keyboard Lock API (for non-read-only sessions). Enters full screen and forwards browser-reserved shortcuts such as `Cmd+W`, `Cmd+T`, `Cmd+N`, and `Cmd+Q` (`Ctrl+W`, etc. elsewhere) to the remote session. Hold **Esc** or turn the switch off in the session menu to exit; OS-level shortcuts such as `Cmd+Tab` and `Cmd+Space` may still be handled by macOS.
   - **Compose Korean on the remote computer**: switches IME handling so physical keys go straight to the remote host's own IME (remembered per connection).
 - **Terminal** (SSH / Telnet / Kubernetes):
   - **Text size**: adjusts terminal font size (6–18 pt) immediately over `argv` and remembers it per connection.
@@ -102,6 +103,7 @@ Press **Ctrl+Alt+Shift** (or tap the menu button) to open the session menu:
   - **Desktop key bar** (configured per connection with *Show key bar by default* or toggled in the menu): `Cmd`, `Ctrl`, `Alt`, `Shift`, `Esc`, `Tab`, arrows, `Home`, `End`, `PgUp`, `PgDn`, `Del`, keyboard toggle, and session menu button.
   - Tapping a modifier (`Ctrl`, `Alt`, `Shift`, `Cmd`) once holds it for the next key press (`once`); tapping again locks it (`locked`); tapping a third time releases it (`off`).
 - **Standalone web app (iPadOS / mobile)**: adding molcajete to the Home Screen launches it in `standalone` display mode, where the pages and remote sessions fill the screen below the status bar without the system blur over their top, and without Safari's tab bar so shortcuts like `Cmd+T` and `Cmd+N` reach the remote session.
+- **Keyboard capture full screen (desktop Chromium)**: turning on **Capture keyboard (full screen)** in the session menu enters JavaScript full screen (`requestFullscreen()`) and locks keyboard shortcuts so `Cmd+W`, `Cmd+T`, `Cmd+N`, `Cmd+Q` (`Ctrl+W`, etc. elsewhere) reach the remote desktop or terminal. Browser-initiated full screen (F11 or the green window button) does not activate the lock. Hold **Esc** to exit full screen and release the lock; OS-level shortcuts such as `Cmd+Tab` and `Cmd+Space` may still be taken by macOS. Outside capture mode, closing or reloading the tab while connected prompts for confirmation before leaving the session.
 
 ### Audio autoplay
 
