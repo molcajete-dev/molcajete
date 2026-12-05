@@ -111,6 +111,7 @@ describe('sessionMenu helpers', () => {
         isTerminal: false,
         scaleMode: 'fit',
         fullScreenVideo: false,
+        keyboardCapture: false,
         activeTransfers: 0,
         shared: baseShared,
       }),
@@ -130,6 +131,7 @@ describe('sessionMenu helpers', () => {
         isTerminal: false,
         scaleMode: 'native',
         fullScreenVideo: true,
+        keyboardCapture: true,
         activeTransfers: 2,
         shared: {
           ...baseShared,
@@ -153,12 +155,13 @@ describe('sessionMenu helpers', () => {
     ).toEqual({
       controlsAttention: true,
       activeTransfers: 2,
-      displayOverrides: 2,
+      displayOverrides: 3,
       isRecording: true,
       shareCount: 3,
     });
 
-    // Terminal sessions ignore scaleMode when counting display overrides.
+    // Terminal sessions ignore scaleMode when counting display overrides,
+    // but include active keyboardCapture.
     expect(
       sessionMenuIndicators({
         clipboardSync: true,
@@ -167,13 +170,14 @@ describe('sessionMenu helpers', () => {
         isTerminal: true,
         scaleMode: 'native',
         fullScreenVideo: null,
+        keyboardCapture: true,
         activeTransfers: 0,
         shared: null,
       }),
     ).toEqual({
       controlsAttention: true,
       activeTransfers: 0,
-      displayOverrides: 0,
+      displayOverrides: 1,
       isRecording: false,
       shareCount: 0,
     });
