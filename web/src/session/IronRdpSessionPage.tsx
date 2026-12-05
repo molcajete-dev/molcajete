@@ -11,17 +11,20 @@ import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {Button} from '@astryxdesign/core/Button';
 import {Kbd} from '@astryxdesign/core/Kbd';
 import {Text} from '@astryxdesign/core/Text';
+import {useToast} from '@astryxdesign/core/Toast';
 import {api} from '../api';
 import {translate, useT} from '../i18n';
 import {formatParts} from '../i18n/formatParts';
 import StatusOverlay from './StatusOverlay';
 import SessionMenuButton from './SessionMenuButton';
+import {KeyboardCaptureSwitch} from './SessionMenu';
 import {useMenuShortcut} from './useMenuShortcut';
 import type {ConnectionStatus} from './useSessionEvents';
 import {useSessionSurface} from './useSessionSurface';
 import {describeIronRdpError, ironRdpTunnelUrl, remoteDesktop} from './ironrdp';
 import {effectiveDisplay, readDisplayChoices, type ConnectionDisplay} from './displaySettings';
 import {blockPageScroll, installIronRdpTouch} from './ironrdpTouch';
+import {toggleKeyboardCapture, useBeforeUnload, useKeyboardCapture} from './useKeyboardCapture';
 
 type RdpModule = typeof import('@devolutions/iron-remote-desktop-rdp');
 
@@ -91,6 +94,7 @@ export default function IronRdpSessionPage({
 }: Props) {
   useSessionSurface();
   const t = useT();
+  const showToast = useToast();
   const [rdp, setRdp] = useState<RdpModule | null>(null);
   const [ui, setUi] = useState<UserInteraction | null>(null);
   const [status, setStatus] = useState<ConnectionStatus>({kind: 'connecting'});
@@ -218,11 +222,20 @@ export default function IronRdpSessionPage({
   const toggleMenu = useCallback(() => setIsMenuOpen(open => !open), []);
   useMenuShortcut(toggleMenu);
 
+  const isConnected = status.kind === 'connected';
+  const keyboardCapture = useKeyboardCapture(isConnected);
+  useBeforeUnload(isConnected);
+  const onKeyboardCaptureChange = (capture: boolean) =>
+    toggleKeyboardCapture(
+      capture,
+      keyboardCapture,
+      () => setIsMenuOpen(false),
+      () => showToast({body: t('session.menu.captureKeyboardFailedToast'), type: 'error'}),
+    );
   const reconnect = () => {
     setStatus({kind: 'connecting'});
     setAttempt(n => n + 1);
   };
-  const isConnected = status.kind === 'connected';
 
   return (
     <>
@@ -257,6 +270,12 @@ export default function IronRdpSessionPage({
             <LayoutContent>
               <VStack gap={4}>
                 <Text color="secondary">{t('session.ironrdp.menuDescription')}</Text>
+                {keyboardCapture.isSupported && (
+                  <KeyboardCaptureSwitch
+                    value={keyboardCapture.isActive}
+                    onChange={onKeyboardCaptureChange}
+                  />
+                )}
                 {onSwitchClient && (
                   <Button
                     label={t('session.ironrdp.reconnectWithMolcajete')}
@@ -276,7 +295,14 @@ export default function IronRdpSessionPage({
                   onClick={() => ui?.ctrlAltDel()}
                   isDisabled={!isConnected}
                 />
-                <Button label={t('session.menu.disconnect')} variant="destructive" onClick={onLeave} />
+                <Button
+                  label={t('session.menu.disconnect')}
+                  variant="destructive"
+                  onClick={() => {
+                    void keyboardCapture.exit();
+                    onLeave();
+                  }}
+                />
               </HStack>
             </LayoutFooter>
           }

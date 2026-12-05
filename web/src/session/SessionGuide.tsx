@@ -16,7 +16,10 @@ import {
   LinkIcon,
 } from '@heroicons/react/24/outline';
 import {useT} from '../i18n';
+import {formatParts} from '../i18n/formatParts';
 import {terminalKeys} from './terminal';
+
+const isMacPlatform = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
 
 function Way({lead, children}: {lead: ReactNode; children: ReactNode}) {
   return (
@@ -63,17 +66,38 @@ function TouchWays({hasLinks}: {hasLinks: boolean}) {
   );
 }
 
+/** Full-screen keyboard capture for browser-reserved shortcuts on desktop Chromium. */
+function KeyboardCaptureWays() {
+  const t = useT();
+  return (
+    <VStack gap={3}>
+      <Heading level={3}>{t('session.guide.captureKeyboardHeading')}</Heading>
+      <VStack gap={4}>
+        <Way lead={<Icon icon={ArrowsPointingOutIcon} />}>
+          {formatParts(t('session.guide.captureKeyboardWay'), {
+            shortcut: <Kbd keys="mod+w" />,
+          })}
+        </Way>
+        <Way lead={<Kbd keys="esc" />}>
+          {t(isMacPlatform ? 'session.guide.exitCaptureWayMac' : 'session.guide.exitCaptureWayOther')}
+        </Way>
+      </VStack>
+    </VStack>
+  );
+}
+
 type Props = {
   /**
    * Copy, paste and links are explained for terminals, or with `isTouch`
    * the gestures and the key bar; `null` for desktops.
    */
   terminal: {hasLinks: boolean; isTouch: boolean} | null;
+  canCaptureKeyboard?: boolean;
   onDismiss: () => void;
 };
 
 /** Shown once in this browser, and once more on the first terminal: the session menu, copy and paste. */
-export default function SessionGuide({terminal, onDismiss}: Props) {
+export default function SessionGuide({terminal, canCaptureKeyboard = false, onDismiss}: Props) {
   const t = useT();
   const isTouch = terminal?.isTouch === true;
   return (
@@ -98,6 +122,12 @@ export default function SessionGuide({terminal, onDismiss}: Props) {
                   <Heading level={3}>{t('session.guide.copyPasteHeading')}</Heading>
                   <TerminalWays hasLinks={terminal.hasLinks} />
                 </VStack>
+                {canCaptureKeyboard && <KeyboardCaptureWays />}
+              </VStack>
+            ) : canCaptureKeyboard ? (
+              <VStack gap={5}>
+                <MenuWays />
+                <KeyboardCaptureWays />
               </VStack>
             ) : (
               <MenuWays />

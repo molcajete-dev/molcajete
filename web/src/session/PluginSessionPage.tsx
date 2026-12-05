@@ -15,6 +15,7 @@ import SessionMenuButton from './SessionMenuButton';
 import {useMenuShortcut} from './useMenuShortcut';
 import type {ConnectionStatus} from './useSessionEvents';
 import {useSessionSurface} from './useSessionSurface';
+import {useBeforeUnload} from './useKeyboardCapture';
 import {
   buildHostDisconnectMessage,
   buildHostInitMessage,
@@ -220,6 +221,7 @@ export default function PluginSessionPage({connectionId, connectionName, ticket,
   };
 
   const isConnected = status.kind === 'connected';
+  useBeforeUnload(isConnected);
 
   return (
     <>

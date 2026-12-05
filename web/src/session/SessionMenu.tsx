@@ -38,7 +38,7 @@ export type RemoteDisplay = {
 };
 
 // macOS has no 한/영 key and switches input sources with Caps Lock.
-const isMacPlatform = /mac/i.test(navigator.platform);
+const isMacPlatform = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform);
 
 type Props = {
   isOpen: boolean;
@@ -69,6 +69,9 @@ type Props = {
   /** Whether the session key bar shows; `null` when the session has none to show. */
   keyBar: boolean | null;
   onKeyBarChange: (shows: boolean) => void;
+  /** Whether keyboard-capture full screen is active; `null` when unsupported or read-only. */
+  keyboardCapture: boolean | null;
+  onKeyboardCaptureChange: (capture: boolean) => void;
   /** Whether the whole screen goes as video; `null` when the session streams no video. */
   fullScreenVideo: boolean | null;
   onFullScreenVideoChange: (isFullScreen: boolean) => void;
@@ -88,6 +91,23 @@ type Props = {
   /** Opens the file panel; `null` when the connection shares no files. */
   onOpenFiles: (() => void) | null;
 };
+
+type KeyboardCaptureSwitchProps = {value: boolean; onChange: (capture: boolean) => void};
+
+/** Enters full screen and locks reserved browser shortcuts for the remote session. */
+export function KeyboardCaptureSwitch({value, onChange}: KeyboardCaptureSwitchProps) {
+  const t = useT();
+  return (
+    <Switch
+      label={t('session.menu.captureKeyboard')}
+      description={
+        isMacPlatform ? t('session.menu.captureKeyboardDescMac') : t('session.menu.captureKeyboardDescOther')
+      }
+      value={value}
+      onChange={onChange}
+    />
+  );
+}
 
 type FullScreenVideoSwitchProps = {value: boolean; onChange: (isFullScreen: boolean) => void};
 
@@ -126,6 +146,7 @@ export default function SessionMenu(props: Props) {
     isTerminal: props.isTerminal,
     scaleMode: props.scaleMode,
     fullScreenVideo: props.fullScreenVideo,
+    keyboardCapture: props.keyboardCapture === true,
     activeTransfers: props.activeTransferCount,
     shared: props.shared,
   });
@@ -155,7 +176,8 @@ export default function SessionMenu(props: Props) {
     ) : undefined;
 
   const hasDisplaySection = props.textSize !== null || !props.isTerminal;
-  const hasInputSection = props.keyBar !== null || props.remoteComposition !== null;
+  const hasInputSection =
+    props.keyboardCapture !== null || props.keyBar !== null || props.remoteComposition !== null;
 
   return (
     <Drawer isOpen={isOpen} onOpenChange={onOpenChange} label={t('session.menu.label')} width={420}>
@@ -339,6 +361,12 @@ export default function SessionMenu(props: Props) {
                   {hasInputSection && (
                     <VStack gap={4}>
                       <Heading level={3}>{t('session.menu.inputHeading')}</Heading>
+                      {props.keyboardCapture !== null && (
+                        <KeyboardCaptureSwitch
+                          value={props.keyboardCapture}
+                          onChange={props.onKeyboardCaptureChange}
+                        />
+                      )}
                       {props.keyBar !== null && (
                         <Switch
                           label={
