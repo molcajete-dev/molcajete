@@ -62,8 +62,8 @@ fn default_threads() -> usize {
         .clamp(1, MAX_DEFAULT_THREADS)
 }
 
-/// The shared pool, if images are encoded on one.
-pub(super) fn shared() -> Option<Arc<ThreadPool>> {
+/// The shared pool, if images or RemoteFX Progressive tiles are processed on one.
+pub(crate) fn shared() -> Option<Arc<ThreadPool>> {
     let target = effective_threads(THREADS.load(Ordering::Relaxed));
     {
         let guard = POOL.read().unwrap_or_else(|e| e.into_inner());
