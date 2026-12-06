@@ -55,3 +55,15 @@ zune-core = { opt-level = 3 }
 [profile.profiling]
 inherits = "release"
 debug = "line-tables-only"
+
+# Temporary fork patch for GH-275 (`TileExecutor` for parallel RemoteFX Progressive decode).
+# Drop once an upstream IronRDP release carries it.
+[patch.crates-io]
+ironrdp-error = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "a251886ac52eaf2321797cf5cdb4465df3cc35cb" }
+ironrdp-core = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "a251886ac52eaf2321797cf5cdb4465df3cc35cb" }
+ironrdp-bulk = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "a251886ac52eaf2321797cf5cdb4465df3cc35cb" }
+ironrdp-pdu = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "a251886ac52eaf2321797cf5cdb4465df3cc35cb" }
+ironrdp-svc = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "a251886ac52eaf2321797cf5cdb4465df3cc35cb" }
+ironrdp-dvc = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "a251886ac52eaf2321797cf5cdb4465df3cc35cb" }
+ironrdp-graphics = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "a251886ac52eaf2321797cf5cdb4465df3cc35cb" }
+ironrdp-egfx = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "a251886ac52eaf2321797cf5cdb4465df3cc35cb" }

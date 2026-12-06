@@ -41,7 +41,7 @@ use ironrdp_egfx::pdu::{
     WireToSurface1Pdu, WireToSurface2Pdu, avc_to_annex_b, is_avc_format,
 };
 use ironrdp_graphics::clearcodec::ClearCodecDecoder;
-use ironrdp_graphics::progressive::{ProgressiveDecoder, TILE_DIM};
+use ironrdp_graphics::progressive::{ProgressiveDecoder, TILE_DIM, TileExecutor, TileJob};
 use ironrdp_graphics::rdp6::BitmapStreamDecoder;
 use ironrdp_graphics::rectangle_processing::Region as RfxRegion;
 use ironrdp_graphics::rfx::{
@@ -53,6 +53,7 @@ use ironrdp_pdu::geometry::{ExclusiveRectangle, InclusiveRectangle};
 use ironrdp_pdu::{decode_cursor, decode_err, pdu_other_err};
 use metrics::{Counter, Histogram, counter, histogram};
 use molcajete_protocol::egfx_stream::{Avc444Version, Avc444View, EgfxOp, Rect16, encode_op};
+use rayon::prelude::*;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tracing::{debug, info, trace, warn};
 
@@ -79,6 +80,47 @@ const CLEARCODEC: usize = 4;
 const PLANAR: usize = 5;
 const UNCOMPRESSED: usize = 6;
 const ALPHA: usize = 7;
+
+/// Minimum number of tiles in a RemoteFX Progressive REGION before decoding
+/// moves from the `rdp-gfx` thread onto the shared pool.
+pub(crate) const PROGRESSIVE_PARALLEL_THRESHOLD: usize = 16;
+
+/// Runs RemoteFX Progressive tile jobs on the shared rayon pool once a REGION
+/// reaches [`Self::threshold`] tiles; smaller regions run inline on `rdp-gfx`.
+pub(crate) struct PoolTileExecutor {
+    pub(crate) pool: Arc<rayon::ThreadPool>,
+    pub(crate) threshold: usize,
+}
+
+impl TileExecutor for PoolTileExecutor {
+    fn run(&self, jobs: &mut [TileJob<'_>]) {
+        if jobs.len() < self.threshold {
+            for job in jobs {
+                job.run();
+            }
+            return;
+        }
+        self.pool.install(|| {
+            jobs.par_iter_mut().for_each(TileJob::run);
+        });
+    }
+}
+
+fn progressive_tile_executor() -> Option<Box<dyn TileExecutor>> {
+    crate::display::shared_pool().map(|pool| {
+        Box::new(PoolTileExecutor {
+            pool,
+            threshold: PROGRESSIVE_PARALLEL_THRESHOLD,
+        }) as Box<dyn TileExecutor>
+    })
+}
+
+fn new_progressive_decoder() -> ProgressiveDecoder {
+    match progressive_tile_executor() {
+        Some(executor) => ProgressiveDecoder::with_executor(executor),
+        None => ProgressiveDecoder::new(),
+    }
+}
 
 /// Upper bound matching `ironrdp_egfx::compositor` materializable output size.
 const MAX_OUTPUT_DIM: u32 = 32_766;
@@ -463,7 +505,7 @@ impl PassthroughState {
             dropped_updates: 0,
             clearcodec: None,
             planar: BitmapStreamDecoder::default(),
-            progressive: ProgressiveDecoder::new(),
+            progressive: new_progressive_decoder(),
             rfx_msg: RfxMessageDecoder::new(),
             rfx_tile: RfxTileDecoder::new(),
             zstd: ZstdEncoder::new().ok(),
@@ -1051,7 +1093,7 @@ impl PassthroughState {
         self.total_frames_decoded = 0;
         self.clearcodec = None;
         self.planar = BitmapStreamDecoder::default();
-        self.progressive = ProgressiveDecoder::new();
+        self.progressive.clear();
         Some(vec![Box::new(advertise) as DvcMessage])
     }
 }
@@ -1065,7 +1107,7 @@ enum PipelineMode {
 
 /// The pipeline's client with its bookkeeping: what the worker thread runs for
 /// every message of the channel.
-struct Pipeline {
+pub(super) struct Pipeline {
     mode: PipelineMode,
     /// Shared ZGFX decompressor across the whole channel lifetime.
     decompressor: zgfx::Decompressor,
@@ -1118,7 +1160,38 @@ impl Pipeline {
         ironrdp_egfx::CHANNEL_NAME
     }
 
-    fn start(&mut self, channel_id: u32) -> PduResult<Vec<DvcMessage>> {
+    #[cfg(test)]
+    pub(super) fn new_server_decode_with_executor(executor: Option<Box<dyn TileExecutor>>) -> Self {
+        let tally = Arc::new(Mutex::new(Tally::default()));
+        let metrics = PipelineMetrics::new(Arc::clone(&tally));
+        let events = PipelineEvents {
+            tally: Arc::clone(&tally),
+            pixels: CODECS
+                .map(|codec| counter!("molcajeted_rdp_gfx_pixels_total", "codec" => codec)),
+            progressive: false,
+        };
+        let mut client = GraphicsPipelineClient::new(Box::new(events), None);
+        if let Some(executor) = executor {
+            client = client.with_progressive_tile_executor(executor);
+        }
+        Self {
+            mode: PipelineMode::ServerDecode(Box::new(ServerDecodeState {
+                client,
+                decoder_name: None,
+                awaiting_reset_confirm: false,
+            })),
+            decompressor: zgfx::Decompressor::new(),
+            decompressed: Vec::new(),
+            local_decoder: None,
+            tally,
+            metrics,
+            announced: false,
+            pending_transition: None,
+            frame_time: Duration::ZERO,
+        }
+    }
+
+    pub(super) fn start(&mut self, channel_id: u32) -> PduResult<Vec<DvcMessage>> {
         match &mut self.mode {
             PipelineMode::Negotiating => {
                 let caps = default_passthrough_capabilities();
@@ -1138,7 +1211,11 @@ impl Pipeline {
         }
     }
 
-    fn process(&mut self, channel_id: u32, payload: &[u8]) -> PduResult<Vec<DvcMessage>> {
+    pub(super) fn process(
+        &mut self,
+        channel_id: u32,
+        payload: &[u8],
+    ) -> PduResult<Vec<DvcMessage>> {
         let started = Instant::now();
         self.decompressed.clear();
         self.decompressed
@@ -1250,7 +1327,7 @@ impl Pipeline {
         Ok(Vec::new())
     }
 
-    fn take_frames(&mut self) -> Option<Frames> {
+    pub(super) fn take_frames(&mut self) -> Option<Frames> {
         let PipelineMode::ServerDecode(state) = &mut self.mode else {
             return None;
         };
@@ -1621,8 +1698,12 @@ fn build_server_decode(
         Some(PipelineDecoder { name, decoder }) => (Some(name), Some(decoder)),
         None => (None, None),
     };
+    let mut client = GraphicsPipelineClient::new(Box::new(events), decoder);
+    if let Some(executor) = progressive_tile_executor() {
+        client = client.with_progressive_tile_executor(executor);
+    }
     ServerDecodeState {
-        client: GraphicsPipelineClient::new(Box::new(events), decoder),
+        client,
         decoder_name,
         awaiting_reset_confirm,
     }
@@ -3231,5 +3312,311 @@ mod tests {
             u64::from(WIDTH / 2) * u64::from(HEIGHT)
         );
         assert_eq!(channel.dropped_updates(), 0);
+    }
+
+    fn synthetic_progressive_pdu(
+        tiles_wide: u16,
+        tiles_high: u16,
+        tile_count: usize,
+        flags: u8,
+        include_context: bool,
+    ) -> GfxPdu {
+        use ironrdp_egfx::pdu::{Codec2Type, WireToSurface2Pdu};
+        use ironrdp_graphics::progressive::{COEFFICIENTS_PER_COMPONENT, encode_first_pass};
+        use ironrdp_pdu::codecs::rfx::RfxRectangle;
+        use ironrdp_pdu::codecs::rfx::progressive::{
+            ComponentCodecQuant, ProgressiveBlock, ProgressiveCodecQuant, ProgressiveContextPdu,
+            ProgressiveFrameBeginPdu, ProgressiveFrameEndPdu, ProgressiveRegion,
+            ProgressiveSyncPdu, ProgressiveTile, TileSimple, encode_progressive_stream,
+        };
+
+        let base_quant = ComponentCodecQuant::LOSSLESS;
+        let prog_quant = ComponentCodecQuant::LOSSLESS;
+        let mut encoded_tiles = Vec::with_capacity(tile_count);
+        for idx in 0..tile_count {
+            let tx = (idx % usize::from(tiles_wide)) as u16;
+            let ty = (idx / usize::from(tiles_wide)) as u16;
+            let val = ((idx * 17 + 23) % 90) as i16 - 45;
+            let mut comps = [[val; COEFFICIENTS_PER_COMPONENT]; 3];
+            let mut y_buf = vec![0u8; 8192];
+            let mut cb_buf = vec![0u8; 8192];
+            let mut cr_buf = vec![0u8; 8192];
+            let y_len =
+                encode_first_pass(&mut comps[0], &mut y_buf, &base_quant, &prog_quant, true)
+                    .expect("encode Y");
+            let cb_len =
+                encode_first_pass(&mut comps[1], &mut cb_buf, &base_quant, &prog_quant, true)
+                    .expect("encode Cb");
+            let cr_len =
+                encode_first_pass(&mut comps[2], &mut cr_buf, &base_quant, &prog_quant, true)
+                    .expect("encode Cr");
+            y_buf.truncate(y_len);
+            cb_buf.truncate(cb_len);
+            cr_buf.truncate(cr_len);
+            encoded_tiles.push((tx, ty, y_buf, cb_buf, cr_buf));
+        }
+
+        let tiles: Vec<ProgressiveTile<'_>> = encoded_tiles
+            .iter()
+            .map(|(tx, ty, y_data, cb_data, cr_data)| {
+                ProgressiveTile::Simple(TileSimple {
+                    quant_idx_y: 0,
+                    quant_idx_cb: 0,
+                    quant_idx_cr: 0,
+                    x_idx: *tx,
+                    y_idx: *ty,
+                    flags,
+                    y_data,
+                    cb_data,
+                    cr_data,
+                    tail_data: &[],
+                })
+            })
+            .collect();
+
+        let mut blocks = vec![ProgressiveBlock::Sync(ProgressiveSyncPdu)];
+        if include_context {
+            blocks.push(ProgressiveBlock::Context(ProgressiveContextPdu {
+                context_id: 0,
+                tile_size: 0x0040,
+                flags: 0,
+            }));
+        }
+        blocks.extend([
+            ProgressiveBlock::FrameBegin(ProgressiveFrameBeginPdu {
+                frame_index: 0,
+                region_count: 1,
+            }),
+            ProgressiveBlock::Region(ProgressiveRegion {
+                tile_size: 0x40,
+                rects: vec![RfxRectangle {
+                    x: 0,
+                    y: 0,
+                    width: tiles_wide * TILE_DIM,
+                    height: tiles_high * TILE_DIM,
+                }],
+                quant_vals: vec![base_quant],
+                quant_prog_vals: Vec::<ProgressiveCodecQuant>::new(),
+                flags: 1, // RFX_DWT_REDUCE_EXTRAPOLATE
+                tiles,
+            }),
+            ProgressiveBlock::FrameEnd(ProgressiveFrameEndPdu),
+        ]);
+
+        let bitmap_data = encode_progressive_stream(&blocks).expect("encode progressive stream");
+        GfxPdu::WireToSurface2(WireToSurface2Pdu {
+            surface_id: SURFACE,
+            codec_id: Codec2Type::RemoteFxProgressive,
+            codec_context_id: 7,
+            pixel_format: PixelFormat::XRgb,
+            bitmap_data,
+        })
+    }
+
+    #[test]
+    fn pool_progressive_executor_matches_inline_and_survives_reset() {
+        let pool = Arc::new(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(4)
+                .build()
+                .expect("build test pool"),
+        );
+
+        let w = 4 * u32::from(TILE_DIM);
+        let h = 4 * u32::from(TILE_DIM);
+
+        for tile_count in [2usize, 16usize] {
+            let pdu1 = synthetic_progressive_pdu(4, 4, tile_count, 0, true);
+            let pdu2 = synthetic_progressive_pdu(
+                4,
+                4,
+                tile_count,
+                ironrdp_pdu::codecs::rfx::progressive::TILE_FLAG_DIFFERENCE,
+                false,
+            );
+
+            // ServerDecode parity: inline vs PoolTileExecutor
+            let mut seq_channel = channel_with_surface(None, (w, h), (w as u16, h as u16), (0, 0));
+            let mut par_channel = channel_with_surface(None, (w, h), (w as u16, h as u16), (0, 0));
+            if let PipelineMode::ServerDecode(state) = &mut seq_channel.mode {
+                state.client = GraphicsPipelineClient::new(
+                    Box::new(PipelineEvents {
+                        tally: Arc::clone(&seq_channel.tally),
+                        pixels: CODECS
+                            .map(|c| counter!("molcajeted_rdp_gfx_pixels_total", "codec" => c)),
+                        progressive: false,
+                    }),
+                    None,
+                );
+                let _ = state.client.start(CHANNEL);
+                let confirmed = CapabilitySet::V10_7 {
+                    flags: CapabilitiesV107Flags::SMALL_CACHE,
+                };
+                send(
+                    &mut seq_channel,
+                    &[
+                        GfxPdu::CapabilitiesConfirm(CapabilitiesConfirmPdu::from_typed(&confirmed)),
+                        GfxPdu::ResetGraphics(ResetGraphicsPdu {
+                            width: w,
+                            height: h,
+                            monitors: Vec::new(),
+                        }),
+                        GfxPdu::CreateSurface(CreateSurfacePdu {
+                            surface_id: SURFACE,
+                            width: w as u16,
+                            height: h as u16,
+                            pixel_format: PixelFormat::XRgb,
+                        }),
+                        GfxPdu::MapSurfaceToOutput(MapSurfaceToOutputPdu {
+                            surface_id: SURFACE,
+                            output_origin_x: 0,
+                            output_origin_y: 0,
+                        }),
+                    ],
+                );
+            }
+            if let PipelineMode::ServerDecode(state) = &mut par_channel.mode {
+                state.client = GraphicsPipelineClient::new(
+                    Box::new(PipelineEvents {
+                        tally: Arc::clone(&par_channel.tally),
+                        pixels: CODECS
+                            .map(|c| counter!("molcajeted_rdp_gfx_pixels_total", "codec" => c)),
+                        progressive: false,
+                    }),
+                    None,
+                )
+                .with_progressive_tile_executor(Box::new(PoolTileExecutor {
+                    pool: Arc::clone(&pool),
+                    threshold: PROGRESSIVE_PARALLEL_THRESHOLD,
+                }));
+                let _ = state.client.start(CHANNEL);
+                let confirmed = CapabilitySet::V10_7 {
+                    flags: CapabilitiesV107Flags::SMALL_CACHE,
+                };
+                send(
+                    &mut par_channel,
+                    &[
+                        GfxPdu::CapabilitiesConfirm(CapabilitiesConfirmPdu::from_typed(&confirmed)),
+                        GfxPdu::ResetGraphics(ResetGraphicsPdu {
+                            width: w,
+                            height: h,
+                            monitors: Vec::new(),
+                        }),
+                        GfxPdu::CreateSurface(CreateSurfacePdu {
+                            surface_id: SURFACE,
+                            width: w as u16,
+                            height: h as u16,
+                            pixel_format: PixelFormat::XRgb,
+                        }),
+                        GfxPdu::MapSurfaceToOutput(MapSurfaceToOutputPdu {
+                            surface_id: SURFACE,
+                            output_origin_x: 0,
+                            output_origin_y: 0,
+                        }),
+                    ],
+                );
+            }
+            let _ = seq_channel.take_frames();
+            let _ = par_channel.take_frames();
+
+            let mut seq_disp = display(w, h);
+            let mut par_disp = display(w, h);
+            for (fid, pdu) in [(1, pdu1.clone()), (2, pdu2.clone())] {
+                send(
+                    &mut seq_channel,
+                    &[
+                        start_frame(fid),
+                        pdu.clone(),
+                        GfxPdu::EndFrame(EndFramePdu { frame_id: fid }),
+                    ],
+                );
+                send(
+                    &mut par_channel,
+                    &[
+                        start_frame(fid),
+                        pdu,
+                        GfxPdu::EndFrame(EndFramePdu { frame_id: fid }),
+                    ],
+                );
+                seq_channel
+                    .take_frames()
+                    .expect("seq frame")
+                    .draw(&mut seq_disp);
+                par_channel
+                    .take_frames()
+                    .expect("par frame")
+                    .draw(&mut par_disp);
+                assert_eq!(seq_disp.framebuffer(), par_disp.framebuffer());
+            }
+
+            // Passthrough parity + protocol reset survival
+            let confirmed = CapabilitySet::V10_7 {
+                flags: CapabilitiesV107Flags::SMALL_CACHE,
+            };
+            let mut pt_seq = PassthroughState::new(confirmed.clone());
+            pt_seq.progressive = ProgressiveDecoder::new();
+            let mut pt_par = PassthroughState::new(confirmed.clone());
+            pt_par.progressive = ProgressiveDecoder::with_executor(Box::new(PoolTileExecutor {
+                pool: Arc::clone(&pool),
+                threshold: PROGRESSIVE_PARALLEL_THRESHOLD,
+            }));
+
+            let setup = |pt: &mut PassthroughState| {
+                let mut m = PipelineMetrics::new(Arc::new(Mutex::new(Tally::default())));
+                let mut t = None;
+                for pdu in [
+                    GfxPdu::CreateSurface(CreateSurfacePdu {
+                        surface_id: SURFACE,
+                        width: w as u16,
+                        height: h as u16,
+                        pixel_format: PixelFormat::XRgb,
+                    }),
+                    GfxPdu::StartFrame(StartFramePdu {
+                        timestamp: Timestamp {
+                            milliseconds: 0,
+                            seconds: 0,
+                            minutes: 0,
+                            hours: 0,
+                        },
+                        frame_id: 1,
+                    }),
+                    pdu1.clone(),
+                    GfxPdu::EndFrame(EndFramePdu { frame_id: 1 }),
+                ] {
+                    pt.handle_pdu(pdu, &mut m, &mut t).expect("pt pdu");
+                }
+                std::mem::take(&mut pt.completed_frames)
+            };
+            let f_seq = setup(&mut pt_seq);
+            let f_par = setup(&mut pt_par);
+            assert_eq!(f_seq.len(), f_par.len());
+            assert_eq!(f_seq[0].ops, f_par[0].ops);
+
+            // Protocol reset clears progressive state while preserving executor.
+            let _ = pt_par.prepare_protocol_reset().expect("reset");
+            let mut m = PipelineMetrics::new(Arc::new(Mutex::new(Tally::default())));
+            let mut t = None;
+            pt_par
+                .handle_pdu(
+                    GfxPdu::CapabilitiesConfirm(CapabilitiesConfirmPdu::from_typed(&confirmed)),
+                    &mut m,
+                    &mut t,
+                )
+                .expect("confirm");
+            let f_par_after = setup(&mut pt_par);
+            assert_eq!(f_seq[0].ops, f_par_after[0].ops);
+        }
+    }
+
+    #[test]
+    fn encode_threads_one_leaves_progressive_decoder_inline() {
+        // Test the helper logic directly via set_encode_threads guarded cleanly.
+        let prev_pool = crate::display::shared_pool().is_some();
+        crate::display::set_encode_threads(1);
+        assert!(progressive_tile_executor().is_none());
+        crate::display::set_encode_threads(0);
+        if prev_pool {
+            assert!(progressive_tile_executor().is_some());
+        }
     }
 }

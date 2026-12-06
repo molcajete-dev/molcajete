@@ -2271,8 +2271,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-bulk"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f69800329d37810d4d9e493d254646fd8d5ce8e63435cdc7593dd994cde3fa01"
+source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=a251886ac52eaf2321797cf5cdb4465df3cc35cb#a251886ac52eaf2321797cf5cdb4465df3cc35cb"
 
 [[package]]
 name = "ironrdp-cliprdr"
@@ -2310,8 +2309,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-core"
 version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b2b5b0378bdb42744fee09578015cfbf33a4cbf8d52910eeef0e3b77baa8889"
+source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=a251886ac52eaf2321797cf5cdb4465df3cc35cb#a251886ac52eaf2321797cf5cdb4465df3cc35cb"
 dependencies = [
  "ironrdp-error",
 ]
@@ -2332,8 +2330,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-dvc"
 version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47afd86754e12bebc45f32c9f62d8bb51df50b7bafea8cab7addbcf83c456338"
+source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=a251886ac52eaf2321797cf5cdb4465df3cc35cb#a251886ac52eaf2321797cf5cdb4465df3cc35cb"
 dependencies = [
  "ironrdp-bulk",
  "ironrdp-core",
@@ -2345,8 +2342,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-egfx"
 version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc4c4b1897e3008a2744fa5e780e939e7e8bd4c516b2a10b32d592ea41480df1"
+source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=a251886ac52eaf2321797cf5cdb4465df3cc35cb#a251886ac52eaf2321797cf5cdb4465df3cc35cb"
 dependencies = [
  "bit_field",
  "bitflags 2.13.2",
@@ -2362,14 +2358,12 @@ dependencies = [
 [[package]]
 name = "ironrdp-error"
 version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97c5b444931aeea5d2967c94d493bcc809de63b491ec96389e643c224ba60849"
+source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=a251886ac52eaf2321797cf5cdb4465df3cc35cb#a251886ac52eaf2321797cf5cdb4465df3cc35cb"
 
 [[package]]
 name = "ironrdp-graphics"
 version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09c38878a0a7ea52a64be174283e67c7e2a6655933437367cec38a5e23129cc6"
+source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=a251886ac52eaf2321797cf5cdb4465df3cc35cb#a251886ac52eaf2321797cf5cdb4465df3cc35cb"
 dependencies = [
  "bit_field",
  "bitflags 2.13.2",
@@ -2386,8 +2380,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-pdu"
 version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52d2251374ed85a74ece0cbf582db91257d7b078aa377dd89feac649fb61769f"
+source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=a251886ac52eaf2321797cf5cdb4465df3cc35cb#a251886ac52eaf2321797cf5cdb4465df3cc35cb"
 dependencies = [
  "bit_field",
  "bitflags 2.13.2",
@@ -2497,8 +2490,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-svc"
 version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8643434c98343ca0c52e951af4a7c3be52dc60753d2b2b48e4353a3fcf38ac8b"
+source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=a251886ac52eaf2321797cf5cdb4465df3cc35cb#a251886ac52eaf2321797cf5cdb4465df3cc35cb"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",

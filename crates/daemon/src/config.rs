@@ -58,9 +58,10 @@ pub struct DaemonCli {
     /// (default: `true`).
     #[arg(long, env = "MOLCAJETED_IMAGE_ZSTD", action = clap::ArgAction::Set)]
     pub image_zstd: Option<bool>,
-    /// Threads that encode the images of a frame side by side, shared by
-    /// all sessions: 0 for half the available cores (at most 8), 1 to
-    /// encode on the session's own thread (default: `0`).
+    /// Threads that encode the images of a frame and decode RemoteFX
+    /// Progressive tiles side by side, shared by all sessions: 0 for half
+    /// the available cores (at most 8), 1 to run inline on the session and
+    /// `rdp-gfx` threads (default: `0`).
     #[arg(long, env = "MOLCAJETED_ENCODE_THREADS")]
     pub encode_threads: Option<usize>,
     /// Seconds an RDP or VNC session is kept after its connection to the

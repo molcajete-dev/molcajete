@@ -43,6 +43,7 @@ use metrics::{DisplayMetrics, ImageKind, Phase, timed};
 use pacing::FrameClock;
 pub use pacing::{Pacing, SyncReply};
 pub use pool::set_threads as set_encode_threads;
+pub(crate) use pool::shared as shared_pool;
 pub use source::{ChannelOrder, SourceImage};
 pub use video::{VIDEO_MODE, VideoMode};
 
