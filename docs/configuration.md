@@ -274,7 +274,7 @@ Stored in `molcajete_connection_attribute` and never forwarded to `guacd`/`molca
 | `--video LIST` | `MOLCAJETED_VIDEO` | `video` | `av1,h265,h264` | Codec preference order (`av1`, `h265`/`hevc`, `h264`/`avc`, or `none`); TOML accepts a list or comma-separated string. |
 | `--ffmpeg PATH` | `MOLCAJETED_FFMPEG` | `ffmpeg` | `ffmpeg` in `PATH` | Path to `ffmpeg` executable for video encoding. |
 | `--image-zstd true\|false` | `MOLCAJETED_IMAGE_ZSTD` | `image_zstd` | `true` | Enable `image/x-molcajete-zstd-v1` lossless images when supported by the client. |
-| `--encode-threads N` | `MOLCAJETED_ENCODE_THREADS` | `encode_threads` | `0` | Shared rayon image-encoding thread pool size (`0` = half of CPU cores clamped `1..=8`; `1` = inline on session task). |
+| `--encode-threads N` | `MOLCAJETED_ENCODE_THREADS` | `encode_threads` | `0` | Shared rayon thread pool size for image encoding and RemoteFX Progressive tile decoding (`0` = half of CPU cores clamped `1..=8`; `1` = inline on session/gfx threads). |
 | `--resume-timeout SECS` | `MOLCAJETED_RESUME_TIMEOUT` | `resume_timeout` | `120` | Grace period holding detached RDP/VNC sessions (`0` disables). Overridden per connection by `resume-timeout`. |
 | `--resume-timeout-ssh SECS` | `MOLCAJETED_RESUME_TIMEOUT_SSH` | `resume_timeout_ssh` | `300` | Grace period holding detached SSH sessions (`0` disables). |
 | `--resume-max-detached N` | `MOLCAJETED_RESUME_MAX_DETACHED` | `resume_max_detached` | `16` | Max detached sessions held concurrently in memory. |
