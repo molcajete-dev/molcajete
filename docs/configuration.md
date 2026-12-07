@@ -15,7 +15,7 @@ Authoritative reference for `molcajete-gateway` and `molcajeted` CLI flags, subc
 | `--guacd-host HOST` | `MOLCAJETE_GUACD_HOST` | | Overrides `[guacd] host`. |
 | `--guacd-port PORT` | `MOLCAJETE_GUACD_PORT` | | Overrides `[guacd] port`. |
 | `--database-url URL` | `MOLCAJETE_DATABASE_URL` | | Overrides `[database] url` when non-empty. |
-| `--plugin ID=URL` | `MOLCAJETE_PLUGINS` | | External protocol plugins (`id=url`, comma-separated or repeated); merges with `[[plugins]]`. |
+| `--plugin ID=URL` | `MOLCAJETE_PLUGINS` | | External protocol plugins (`id=url`, comma-separated or repeated); merges with `[[plugins]]`. Each needs a shared secret: from `[[plugins]]`, or from `MOLCAJETE_PLUGIN_<ID>_SHARED_SECRET_FILE` / `MOLCAJETE_PLUGIN_<ID>_SHARED_SECRET`. |
 | `--client-reports[=true\|false]` | `MOLCAJETE_CLIENT_REPORTS` | `false` | Overrides `[telemetry] client_reports`: accept browser performance reports at `POST /api/telemetry/client` and expose `clientReports: true` in `/api/settings`. |
 | `--log-format text\|json` | `MOLCAJETE_LOG_FORMAT` | `text` | Overrides `[telemetry] log_format`: log output format (see [Observability](observability.md)). |
 | `--telemetry-listen ADDR` | `MOLCAJETE_TELEMETRY_LISTEN` | | Overrides `[telemetry] telemetry_listen`: separate HTTP listener serving `/metrics`, `/healthz`, and `/debug/pprof/*`. |
@@ -69,9 +69,11 @@ External out-of-process HTTP/WebSocket protocol plugins (see [External Protocol 
 | --- | --- | --- | --- |
 | `id` | string | required | Unique plugin identifier (`1–64` lowercase ASCII letters, digits, `-`, or `_`). |
 | `url` | URL | required | Plugin base `http://` or `https://` URL. |
-| `shared_secret` | string | none | Bearer token for internal plugin API calls. Mutually exclusive with `shared_secret_file`. |
-| `shared_secret_file` | path | none | File holding the trimmed shared secret. Mutually exclusive with `shared_secret`. |
+| `shared_secret` | string | required (or the file) | Bearer token for internal plugin API calls. Mutually exclusive with `shared_secret_file`. |
+| `shared_secret_file` | path | required (or the secret) | File holding the trimmed shared secret. Mutually exclusive with `shared_secret`. |
 | `timeout_secs` | u64 | `10` | Timeout in seconds for manifest, action, and session requests (`>= 1`). |
+
+The gateway does not start with a plugin that has no shared secret. A plugin without one in the file takes it from `MOLCAJETE_PLUGIN_<ID>_SHARED_SECRET_FILE` (a path) or `MOLCAJETE_PLUGIN_<ID>_SHARED_SECRET`, with the id in upper case and `-` as `_`.
 
 ### `[database]`
 

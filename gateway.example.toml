@@ -13,7 +13,8 @@ static_dir = "web/dist"
 host = "127.0.0.1"
 port = 4822
 
-# External out-of-process protocol plugins (docs/plugins.md).
+# External out-of-process protocol plugins (docs/plugins.md). Each needs a
+# shared secret, here or in MOLCAJETE_PLUGIN_<ID>_SHARED_SECRET[_FILE].
 # [[plugins]]
 # id = "sunshine"
 # url = "http://127.0.0.1:4830"
