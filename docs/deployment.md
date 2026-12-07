@@ -6,7 +6,7 @@ How to build, run, secure, upgrade, and mix versions of `molcajete-gateway` and 
 
 ```text
 browser
-  -> reverse proxy (HTTPS)               e.g. deploy/nas-nginx.conf
+  -> reverse proxy (HTTPS)               e.g. deploy/nginx.conf
   -> molcajete-gateway:8080              web UI, /api, /websocket-tunnel, /healthz
   -> molcajeted:4822 or guacd:4822       Guacamole protocol (unauthenticated TCP)
   -> remote targets                      VNC, RDP, SSH (molcajeted); also Telnet/K8s (guacd)
@@ -227,7 +227,7 @@ For RDP connections with `enable-drive`, place `drive-path` on a persistent dire
 
 ## Reverse proxy
 
-`deploy/nas-nginx.conf` and `deploy/nas-nginx.upstream.inc` show an edge nginx reverse proxy in front of a Tailscale ingress. Any reverse proxy in front of `molcajete-gateway` must satisfy:
+`deploy/nginx.conf` and `deploy/nginx.upstream.inc` show an edge nginx reverse proxy in front of a Tailscale ingress. Any reverse proxy in front of `molcajete-gateway` must satisfy:
 
 - **WebSocket upgrades**: pass `Upgrade` and `Connection` headers on `/websocket-tunnel`, disable buffering (`proxy_buffering off`), and use a long idle timeout (e.g. `3600s`).
 - **Subprotocol header**: pass `Sec-WebSocket-Protocol` in both directions (`molcajete-binary-v1, guacamole`). Dropping it on the request forces text mode; dropping it on the response breaks the browser WebSocket handshake.
