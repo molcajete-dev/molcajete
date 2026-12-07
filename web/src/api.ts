@@ -173,8 +173,11 @@ export type PluginActionResult = {
 export type PluginSession = {
   sessionId: string;
   pluginId: string;
+  /** Holds the session token in its path; the plugin's client resolves its own URLs against it. */
   iframeUrl: string;
   iframeAllow: string[];
+  /** `sandbox` tokens of the client's frame. Never `allow-same-origin`: the client gets an opaque origin. */
+  iframeSandbox: string[];
   sessionToken: string;
   heartbeatIntervalMs: number;
 };
