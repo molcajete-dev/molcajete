@@ -17,6 +17,8 @@ Bundled fonts (crates/daemon/assets/fonts) keep their own licenses:
     are in the public domain (see LICENSE in that directory)
   - NanumGothicCoding: Copyright (c) 2010, NHN Corporation, SIL Open Font
     License 1.1 (see OFL-NanumGothicCoding.txt)
+  - Noto Emoji: Copyright 2013 Google LLC, SIL Open Font License 1.1 (see
+    OFL-NotoEmoji.txt)
 
 Apache, Apache Guacamole and Guacamole are trademarks of The Apache Software
 Foundation. This project is not affiliated with or endorsed by The Apache

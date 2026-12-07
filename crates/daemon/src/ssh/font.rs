@@ -1,6 +1,6 @@
 //! Fonts for the terminal: the bundled DejaVu Sans Mono, optional
 //! user-selected fonts, fallback fonts for glyphs the primary font lacks
-//! (CJK, Hangul…), cell metrics and a cache of rasterised glyphs.
+//! (CJK, Hangul, emoji…), cell metrics and a cache of rasterised glyphs.
 //!
 //! Glyphs are rasterised into coverage masks the exact size of the cells
 //! they occupy, so drawing a cell is a matter of blending its mask between
@@ -23,6 +23,12 @@ const NANUM_GOTHIC_CODING: &[u8] =
     include_bytes!("../../assets/fonts/NanumGothicCoding-Regular.ttf");
 /// Pseudo path under which the built-in fallback appears in the fallback list.
 const BUILTIN_CJK: &str = "builtin:NanumGothicCoding-Regular.ttf";
+/// Built-in emoji fallback: Noto Emoji, whose glyphs are monochrome
+/// outlines and so become coverage masks like any other glyph. SIL Open
+/// Font License 1.1.
+const NOTO_EMOJI: &[u8] = include_bytes!("../../assets/fonts/NotoEmoji.ttf");
+/// Pseudo path of the built-in emoji fallback.
+const BUILTIN_EMOJI: &str = "builtin:NotoEmoji.ttf";
 
 /// Font families served by the bundled DejaVu Sans Mono.
 const BUNDLED_NAMES: &[&str] = &["monospace", "mono", "dejavusansmono", "dejavu"];
@@ -183,9 +189,11 @@ impl Fonts {
         let px_per_em = px_per_em(options.size_pt, dpi);
         let metrics = cell_metrics(&regular, px_per_em);
 
-        // User fonts first, then the built-in CJK face, then system fonts.
+        // User fonts first, then the built-in CJK and emoji faces, then
+        // system fonts.
         let mut fallback_paths = user_files;
         fallback_paths.push(PathBuf::from(BUILTIN_CJK));
+        fallback_paths.push(PathBuf::from(BUILTIN_EMOJI));
         fallback_paths.extend(rank_fallbacks(system_fonts()));
         fallback_paths.dedup();
         fallback_paths.truncate(MAX_FALLBACKS);
@@ -388,10 +396,10 @@ fn load_font_file(path: &Path) -> Option<FontArc> {
     if let Some(font) = cache.lock().ok()?.get(path) {
         return font.clone();
     }
-    let data = if path.as_os_str() == BUILTIN_CJK {
-        Ok(NANUM_GOTHIC_CODING.to_vec())
-    } else {
-        std::fs::read(path)
+    let data = match path.to_str() {
+        Some(BUILTIN_CJK) => Ok(NANUM_GOTHIC_CODING.to_vec()),
+        Some(BUILTIN_EMOJI) => Ok(NOTO_EMOJI.to_vec()),
+        _ => std::fs::read(path),
     };
     let font = data
         .map_err(|e| e.to_string())
@@ -529,7 +537,9 @@ fn is_styled(path: &Path) -> bool {
 }
 
 /// Fallback candidates among `fonts`, best first (see
-/// [`FALLBACK_PRIORITY`]); regular faces only.
+/// [`FALLBACK_PRIORITY`]); regular faces only. Emoji fonts are left out:
+/// the usual ones hold colour bitmaps or layers, which have no outline to
+/// make a coverage mask from, and the built-in Noto Emoji covers emoji.
 fn rank_fallbacks(fonts: &[PathBuf]) -> Vec<PathBuf> {
     let mut ranked: Vec<(usize, String, &PathBuf)> = fonts
         .iter()
@@ -650,6 +660,58 @@ mod tests {
                 .sum::<u32>()
         };
         assert!(ink(0..half) > 0 && ink(half..2 * half) > 0);
+    }
+
+    #[test]
+    fn emoji_render_with_the_builtin_fallback() {
+        let mut fonts = Fonts::load(&FontOptions::default());
+        let m = fonts.metrics();
+        // 🌐 is what starship puts before the host name of an SSH session.
+        for c in ['🌐', '😀', '🚀', '🦀'] {
+            let Some(Source::Fallback(i)) = fonts.source_for(c) else {
+                panic!("no face for {c}");
+            };
+            assert_eq!(fonts.fallback_paths[i], PathBuf::from(BUILTIN_EMOJI));
+            let mask = fonts.glyph(c, false, 2).unwrap();
+            assert_eq!((mask.width, mask.height), (m.width * 2, m.height));
+            // Not the .notdef box of the primary font, which is what a
+            // character without a face gets.
+            let notdef = draw_glyph(
+                &fonts.regular,
+                GlyphId(0),
+                fonts.px_per_em,
+                mask.width,
+                mask.height,
+                m.baseline,
+                false,
+            );
+            assert_ne!(*mask, notdef, "{c} is drawn as .notdef");
+            // Fills both cells: ink in the outer quarter on either side.
+            let quarter = (m.width / 2) as usize;
+            let width = mask.width as usize;
+            let ink = |range: std::ops::Range<usize>| {
+                mask.data
+                    .chunks_exact(width)
+                    .map(|row| row[range.clone()].iter().map(|&a| a as u32).sum::<u32>())
+                    .sum::<u32>()
+            };
+            assert!(ink(0..quarter) > 0 && ink(width - quarter..width) > 0);
+        }
+        // Hangul still comes from the CJK face, ahead of the emoji one.
+        let Some(Source::Fallback(i)) = fonts.source_for('한') else {
+            panic!("no face for Hangul");
+        };
+        assert_eq!(fonts.fallback_paths[i], PathBuf::from(BUILTIN_CJK));
+    }
+
+    #[test]
+    fn emoji_modifiers_leave_no_box() {
+        // A variation selector or a zero-width joiner is stored with the
+        // emoji before it and drawn over it; it must not have ink.
+        let mut fonts = Fonts::load(&FontOptions::default());
+        for c in ['\u{fe0e}', '\u{fe0f}', '\u{200d}'] {
+            assert!(fonts.glyph(c, false, 2).is_none(), "{c:?} has ink");
+        }
     }
 
     #[test]
