@@ -148,7 +148,7 @@ All API endpoints live under `/api`, return `Cache-Control: no-store`, and accep
 | `/api/connections/{id}/access` | `GET`, `PUT` | Connection manager | `{ users: string[], groups: string[] }`. `PUT` enforces live session policy. |
 | `/api/connections/{id}/tickets` | `POST` | User with access | `{ parameters?: { dpi?, "resize-method"?, "font-size"? } }` → `201` `{ url, ticket, expiresAt }`. |
 | `/api/connections/{id}/ironrdp` | `POST` | User with access | Issues single-use IronRDP credential `{ token, username, password }` (60 s TTL). |
-| `/api/connections/{id}/plugin-session` | `POST` | User with access | Starts an external plugin session and returns `{ sessionId, pluginId, iframeUrl, iframeAllow, sessionToken, heartbeatIntervalMs }` plus scoped `molcajete_plugin_access` cookie. |
+| `/api/connections/{id}/plugin-session` | `POST` | User with access | Starts an external plugin session and returns `{ sessionId, pluginId, iframeUrl, iframeAllow, iframeSandbox, sessionToken, heartbeatIntervalMs }` plus scoped `molcajete_plugin_access` cookie. |
 | `/api/tickets/{ticket}` | `GET` | Public | Non-destructively inspects ticket metadata (`connectionId`, `name`, `protocol`, flags, `pluginId?`, `expiresAt`). |
 | `/api/tickets/{ticket}/plugin-session` | `POST` | Public (same-origin) | Redeems a one-time ticket for a plugin connection and returns the same payload as `/api/connections/{id}/plugin-session`. |
 | `/api/plugin-sessions/{id}/heartbeat` | `POST` | Owner / Admin / `X-Molcajete-Plugin-Session` | Refreshes the plugin session heartbeat (`204`, or `404` once ended). |

@@ -13,11 +13,14 @@
 //! - `POST /internal/actions/{action_id}` — connection setup actions (such as
 //!   PIN pairing);
 //! - Web client assets and WebSocket endpoints proxied under
-//!   `/plugins/{plugin_id}/*` with gateway cookies stripped and `/internal/*`
-//!   blocked.
+//!   `/plugins/{plugin_id}/{session_token}/*` for as long as the session
+//!   lives, with gateway cookies stripped and `/internal/*` blocked. The
+//!   client runs in a sandboxed `<iframe>` with an origin of its own, so it
+//!   holds no authority over the gateway beyond that URL.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -30,6 +33,7 @@ use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt as _, StreamExt as _};
 use metrics::{counter, gauge, histogram};
 use molcajete_protocol::Status;
+use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
@@ -51,20 +55,37 @@ use crate::tickets;
 /// Supported manifest schema version.
 pub const API_VERSION: u32 = 1;
 
-/// Scoped cookie granting access to `/plugins/<id>/*` for active sessions
-/// (notably one-time ticket sessions without a gateway login).
-pub const PLUGIN_ACCESS_COOKIE: &str = "molcajete_plugin_access";
-
-/// Header accepted on session heartbeat/delete and plugin proxy requests as an
-/// alternative to the gateway session or plugin access cookie.
+/// Header accepted on session heartbeat/delete as an alternative to the
+/// gateway session: the token of the plugin session itself.
 pub const PLUGIN_SESSION_HEADER: &str = "x-molcajete-plugin-session";
+
+/// What the plugin's client may do in its `<iframe>`, as `sandbox` tokens.
+/// `allow-same-origin` is left out on purpose: the client gets an opaque
+/// origin, so it shares no cookies or storage with the gateway's pages and
+/// cannot call `/api/*` as the signed-in user. The same list goes out as a
+/// `Content-Security-Policy: sandbox` header on every proxied response, so
+/// that a client document opened outside the `<iframe>` is confined too.
+const IFRAME_SANDBOX: &[&str] = &[
+    "allow-scripts",
+    "allow-pointer-lock",
+    "allow-downloads",
+    "allow-orientation-lock",
+];
 
 const HEARTBEAT_INTERVAL_MS: u64 = 15_000;
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(45);
 const MANIFEST_TTL: Duration = Duration::from_secs(60);
 const OFFLINE_RETRY_COOLDOWN: Duration = Duration::from_secs(5);
+/// How long a request waits for an offline plugin's manifest before it
+/// answers with what is known. The fetch itself goes on in the background.
+const MANIFEST_WAIT: Duration = Duration::from_secs(1);
 const MAX_PROXY_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+const PROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const INTERNAL_DELETE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Pauses before the second and third attempt to tell a plugin that a
+/// session ended.
+const INTERNAL_DELETE_RETRY_DELAYS: [Duration; 2] =
+    [Duration::from_secs(1), Duration::from_secs(4)];
 
 const ALLOWED_IFRAME_PERMISSIONS: &[&str] = &[
     "fullscreen",
@@ -192,48 +213,73 @@ pub struct ApiPluginProtocol {
     pub protocol: PluginProtocol,
 }
 
-#[derive(Debug, Clone)]
-enum ManifestState {
+#[derive(Debug, Clone, Copy)]
+enum Health {
     Unloaded,
-    Online {
-        manifest: PluginManifest,
-        fetched_at: Instant,
-    },
-    Offline {
-        last_attempt: Instant,
-    },
+    Online { fetched_at: Instant },
+    Offline { last_attempt: Instant },
+}
+
+/// What the gateway knows of a plugin. The manifest outlives the plugin
+/// going offline, so that the gateway still knows which parameters of its
+/// connections are credentials.
+#[derive(Debug)]
+struct ManifestState {
+    health: Health,
+    manifest: Option<PluginManifest>,
 }
 
 #[derive(Clone)]
 struct RegisteredPlugin {
     id: String,
     base_url: String,
-    shared_secret: Option<String>,
+    shared_secret: String,
     timeout: Duration,
     state: Arc<Mutex<ManifestState>>,
+    /// Set while a background fetch of the manifest is under way.
+    refreshing: Arc<AtomicBool>,
 }
 
 impl RegisteredPlugin {
     fn online_manifest(&self) -> Option<PluginManifest> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        match &*state {
-            ManifestState::Online { manifest, .. } => Some(manifest.clone()),
+        match state.health {
+            Health::Online { .. } => state.manifest.clone(),
             _ => None,
         }
+    }
+
+    /// The manifest last fetched, whether or not the plugin still answers.
+    fn known_manifest(&self) -> Option<PluginManifest> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.manifest.clone()
+    }
+
+    fn is_online(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(state.health, Health::Online { .. })
     }
 
     fn needs_refresh(&self) -> bool {
         let now = Instant::now();
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        match &*state {
-            ManifestState::Unloaded => true,
-            ManifestState::Online { fetched_at, .. } => {
-                now.duration_since(*fetched_at) >= MANIFEST_TTL
-            }
-            ManifestState::Offline { last_attempt, .. } => {
-                now.duration_since(*last_attempt) >= OFFLINE_RETRY_COOLDOWN
+        match state.health {
+            Health::Unloaded => true,
+            Health::Online { fetched_at } => now.duration_since(fetched_at) >= MANIFEST_TTL,
+            Health::Offline { last_attempt } => {
+                now.duration_since(last_attempt) >= OFFLINE_RETRY_COOLDOWN
             }
         }
+    }
+}
+
+/// Clears [`RegisteredPlugin::refreshing`] when the fetch ends, however it
+/// ends.
+struct RefreshingGuard(Arc<AtomicBool>);
+
+impl Drop for RefreshingGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -255,7 +301,8 @@ pub struct PluginRegistry {
     api_http: reqwest::Client,
     proxy_http: reqwest::Client,
     sessions: Mutex<HashMap<Uuid, ActiveSessionHandle>>,
-    refresh_lock: tokio::sync::Mutex<()>,
+    /// Counts the sessions that ended; proxied WebSockets watch it.
+    sessions_ended: watch::Sender<u64>,
 }
 
 impl Default for PluginRegistry {
@@ -273,6 +320,7 @@ impl PluginRegistry {
             .map_err(|err| anyhow::anyhow!("creating plugin API HTTP client: {err}"))?;
         let proxy_http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(PROXY_CONNECT_TIMEOUT)
             .build()
             .map_err(|err| anyhow::anyhow!("creating plugin proxy HTTP client: {err}"))?;
 
@@ -288,7 +336,11 @@ impl PluginRegistry {
                 base_url: cfg.normalized_url(),
                 shared_secret,
                 timeout: Duration::from_secs(cfg.timeout_secs),
-                state: Arc::new(Mutex::new(ManifestState::Unloaded)),
+                state: Arc::new(Mutex::new(ManifestState {
+                    health: Health::Unloaded,
+                    manifest: None,
+                })),
+                refreshing: Arc::new(AtomicBool::new(false)),
             });
             gauge!("molcajete_gateway_plugin_ws_active", "plugin" => cfg.id.clone()).increment(0.0);
         }
@@ -299,7 +351,7 @@ impl PluginRegistry {
             api_http,
             proxy_http,
             sessions: Mutex::new(HashMap::new()),
-            refresh_lock: tokio::sync::Mutex::new(()),
+            sessions_ended: watch::channel(0).0,
         })
     }
 
@@ -316,54 +368,73 @@ impl PluginRegistry {
         self.by_id.get(id).map(|idx| &self.plugins[*idx])
     }
 
-    /// Fetches manifests for every configured plugin on startup. Failures leave
-    /// a plugin marked offline without failing gateway startup.
+    /// Fetches the manifest of every configured plugin, at startup. A
+    /// failure leaves the plugin marked offline and the gateway running.
     pub async fn refresh_all(&self) {
-        if self.plugins.is_empty() {
-            return;
-        }
-        let _guard = self.refresh_lock.lock().await;
-        for plugin in &self.plugins {
-            self.fetch_manifest(plugin).await;
-        }
+        futures_util::future::join_all(self.plugins.iter().map(|p| self.fetch_manifest(p))).await;
     }
 
     /// Refreshes any plugin whose manifest is unloaded, stale, or past the
     /// offline retry cooldown.
-    pub async fn ensure_all_fresh(&self) {
-        if self.plugins.is_empty() {
-            return;
-        }
-        if !self.plugins.iter().any(RegisteredPlugin::needs_refresh) {
-            return;
-        }
-        let _guard = self.refresh_lock.lock().await;
-        for plugin in &self.plugins {
-            if plugin.needs_refresh() {
-                self.fetch_manifest(plugin).await;
-            }
+    ///
+    /// The fetches run in the background, all at once. A plugin that is
+    /// online keeps serving its manifest in the meantime; for one that is
+    /// not, the caller waits up to [`MANIFEST_WAIT`], so a plugin that came
+    /// back is seen by the request that noticed, and one that does not
+    /// answer holds no request for longer than that.
+    pub async fn ensure_all_fresh(self: &Arc<Self>) {
+        let waits: Vec<_> = self
+            .plugins
+            .iter()
+            .filter_map(|plugin| self.start_refresh(plugin))
+            .collect();
+        if !waits.is_empty() {
+            let _ =
+                tokio::time::timeout(MANIFEST_WAIT, futures_util::future::join_all(waits)).await;
         }
     }
 
-    async fn ensure_plugin_fresh(&self, plugin_id: &str) {
-        let Some(plugin) = self.plugin(plugin_id) else {
-            return;
-        };
+    async fn ensure_plugin_fresh(self: &Arc<Self>, plugin_id: &str) {
+        if let Some(wait) = self.plugin(plugin_id).and_then(|p| self.start_refresh(p)) {
+            let _ = tokio::time::timeout(MANIFEST_WAIT, wait).await;
+        }
+    }
+
+    /// Starts a background fetch of `plugin`'s manifest when it is due and
+    /// none is under way. Returns the task when the caller has reason to
+    /// wait for it: the plugin is not online.
+    fn start_refresh(
+        self: &Arc<Self>,
+        plugin: &RegisteredPlugin,
+    ) -> Option<tokio::task::JoinHandle<()>> {
         if !plugin.needs_refresh() {
-            return;
+            return None;
         }
-        let _guard = self.refresh_lock.lock().await;
-        if plugin.needs_refresh() {
-            self.fetch_manifest(plugin).await;
+        if plugin
+            .refreshing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return None;
         }
+        let guard = RefreshingGuard(plugin.refreshing.clone());
+        let is_online = plugin.is_online();
+        let registry = self.clone();
+        let plugin = plugin.clone();
+        let task = tokio::spawn(async move {
+            let _guard = guard;
+            registry.fetch_manifest(&plugin).await;
+        });
+        (!is_online).then_some(task)
     }
 
     async fn fetch_manifest(&self, plugin: &RegisteredPlugin) {
         let url = format!("{}/manifest.json", plugin.base_url);
-        let mut req = self.api_http.get(&url).timeout(plugin.timeout);
-        if let Some(secret) = &plugin.shared_secret {
-            req = req.bearer_auth(secret);
-        }
+        let req = self
+            .api_http
+            .get(&url)
+            .timeout(plugin.timeout)
+            .bearer_auth(&plugin.shared_secret);
         let result = async {
             let response = req.send().await?;
             let response = response.error_for_status()?;
@@ -385,17 +456,60 @@ impl PluginRegistry {
                     )
                     .increment(0.0);
                 }
-                *plugin.state.lock().unwrap_or_else(|e| e.into_inner()) = ManifestState::Online {
-                    manifest,
-                    fetched_at: now,
+                if !plugin.is_online() {
+                    self.warn_of_shared_protocols(plugin, &manifest);
+                }
+                let was_online = {
+                    let mut state = plugin.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let was_online = matches!(state.health, Health::Online { .. });
+                    *state = ManifestState {
+                        health: Health::Online { fetched_at: now },
+                        manifest: Some(manifest),
+                    };
+                    was_online
                 };
-                info!(plugin = %plugin.id, name = %name, protocols = count, "plugin manifest loaded");
+                if was_online {
+                    debug!(plugin = %plugin.id, name = %name, protocols = count, "plugin manifest refreshed");
+                } else {
+                    info!(plugin = %plugin.id, name = %name, protocols = count, "plugin manifest loaded");
+                }
             }
             Err(err) => {
                 let message = format!("{err:#}");
                 warn!(plugin = %plugin.id, url = %url, error = %message, "plugin manifest unavailable");
-                *plugin.state.lock().unwrap_or_else(|e| e.into_inner()) =
-                    ManifestState::Offline { last_attempt: now };
+                plugin
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .health = Health::Offline { last_attempt: now };
+            }
+        }
+    }
+
+    /// Two plugins may not provide the same protocol: the one configured
+    /// first keeps it. Says so in the log each time one of them comes online.
+    fn warn_of_shared_protocols(&self, plugin: &RegisteredPlugin, manifest: &PluginManifest) {
+        for other in &self.plugins {
+            if other.id == plugin.id {
+                continue;
+            }
+            let Some(theirs) = other.known_manifest() else {
+                continue;
+            };
+            for protocol in &manifest.protocols {
+                if theirs.protocols.iter().any(|p| p.id == protocol.id) {
+                    let owner = self
+                        .plugins
+                        .iter()
+                        .find(|p| p.id == plugin.id || p.id == other.id)
+                        .map_or("", |p| p.id.as_str());
+                    warn!(
+                        protocol = %protocol.id,
+                        plugins = %format!("{}, {}", plugin.id, other.id),
+                        owner = %owner,
+                        "two plugins provide the same protocol; the one configured first keeps it"
+                    );
+                }
             }
         }
     }
@@ -452,14 +566,31 @@ impl PluginRegistry {
         self.resolve_protocol(protocol).is_some()
     }
 
+    /// Like [`Self::resolve_protocol`], but from the manifests last fetched,
+    /// so it also answers for a plugin that is offline now.
+    fn known_protocol(&self, protocol: &str) -> Option<(RegisteredPlugin, PluginProtocol)> {
+        self.plugins.iter().find_map(|plugin| {
+            let manifest = plugin.known_manifest()?;
+            let found = manifest.protocols.into_iter().find(|p| p.id == protocol)?;
+            Some((plugin.clone(), found))
+        })
+    }
+
+    /// Whether some plugin has declared `protocol` since the gateway
+    /// started, online now or not.
+    pub fn knows_protocol(&self, protocol: &str) -> bool {
+        self.known_protocol(protocol).is_some()
+    }
+
+    /// The plugin that provides `protocol`, also while it is offline.
     pub fn plugin_id_for_protocol(&self, protocol: &str) -> Option<String> {
-        self.resolve_protocol(protocol).map(|(plugin, _)| plugin.id)
+        self.known_protocol(protocol).map(|(plugin, _)| plugin.id)
     }
 
     /// All parameter names that must be encrypted at rest and redacted in the
-    /// audit log for `protocol`.
+    /// audit log for `protocol`, also while its plugin is offline.
     pub fn secret_parameters_for(&self, protocol: &str) -> BTreeSet<String> {
-        let Some((_, proto)) = self.resolve_protocol(protocol) else {
+        let Some((_, proto)) = self.known_protocol(protocol) else {
             return BTreeSet::new();
         };
         let mut secrets: BTreeSet<String> = proto.secret_parameters.into_iter().collect();
@@ -471,29 +602,67 @@ impl PluginRegistry {
         secrets
     }
 
-    fn has_active_token(&self, plugin_id: &str, token: &str) -> bool {
-        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        sessions
-            .values()
-            .any(|s| s.plugin_id == plugin_id && constant_time_eq(&s.access_token, token))
-    }
-
     fn internal_post(&self, plugin: &RegisteredPlugin, path: &str) -> reqwest::RequestBuilder {
         let url = format!("{}{path}", plugin.base_url);
-        let mut req = self.api_http.post(url).timeout(plugin.timeout);
-        if let Some(secret) = &plugin.shared_secret {
-            req = req.bearer_auth(secret);
+        self.api_http
+            .post(url)
+            .timeout(plugin.timeout)
+            .bearer_auth(&plugin.shared_secret)
+    }
+
+    /// The live session on `plugin_id` that `token` admits.
+    fn session_of_token(&self, plugin_id: &str, token: &str) -> Option<Uuid> {
+        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions
+            .iter()
+            .find(|(_, s)| s.plugin_id == plugin_id && constant_time_eq(&s.access_token, token))
+            .map(|(id, _)| *id)
+    }
+
+    fn is_session_live(&self, session_id: Uuid) -> bool {
+        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.contains_key(&session_id)
+    }
+
+    /// Tells the plugin that a session ended (`DELETE
+    /// /internal/sessions/{id}`), again after a pause when it does not
+    /// answer. A plugin that never hears of it keeps the session open on
+    /// its side, so the last failure is a warning in the log.
+    async fn notify_session_ended(&self, plugin: &RegisteredPlugin, session_id: Uuid) {
+        let path = format!("/internal/sessions/{session_id}");
+        let mut delays = INTERNAL_DELETE_RETRY_DELAYS.iter();
+        loop {
+            let failure = match self.internal_delete(plugin, &path).send().await {
+                // 404: the plugin has already forgotten the session.
+                Ok(response)
+                    if response.status().is_success()
+                        || response.status() == StatusCode::NOT_FOUND =>
+                {
+                    return;
+                }
+                Ok(response) => format!("status {}", response.status()),
+                Err(err) => err.to_string(),
+            };
+            let Some(delay) = delays.next() else {
+                warn!(
+                    plugin = %plugin.id,
+                    session = %session_id,
+                    error = %failure,
+                    "plugin was not told that the session ended"
+                );
+                return;
+            };
+            debug!(plugin = %plugin.id, session = %session_id, error = %failure, "retrying plugin session end");
+            tokio::time::sleep(*delay).await;
         }
-        req
     }
 
     fn internal_delete(&self, plugin: &RegisteredPlugin, path: &str) -> reqwest::RequestBuilder {
         let url = format!("{}{path}", plugin.base_url);
-        let mut req = self.api_http.delete(url).timeout(INTERNAL_DELETE_TIMEOUT);
-        if let Some(secret) = &plugin.shared_secret {
-            req = req.bearer_auth(secret);
-        }
-        req
+        self.api_http
+            .delete(url)
+            .timeout(INTERNAL_DELETE_TIMEOUT)
+            .bearer_auth(&plugin.shared_secret)
     }
 }
 
@@ -563,29 +732,64 @@ fn validate_manifest(
     Ok(manifest)
 }
 
-/// Validates that a plugin-relative path stays inside `/plugins/{id}` and
-/// never touches `/internal` or uses traversal / protocol-relative URLs.
+/// Validates a path that a plugin names for its client (`entryPath`,
+/// `clientPath`): it stays inside `/plugins/{id}`, never touches
+/// `/internal` and uses no traversal or protocol-relative URL. A query
+/// string or fragment may follow the path.
 fn is_safe_plugin_path(raw: &str) -> bool {
-    if !raw.starts_with('/') || raw.starts_with("//") {
+    if !raw.starts_with('/') || raw.chars().any(char::is_control) {
         return false;
     }
-    let path_only = raw.split(['?', '#']).next().unwrap_or("");
-    if path_only.contains('\\') || path_only.contains('\0') {
+    has_safe_segments(raw.split(['?', '#']).next().unwrap_or(""))
+}
+
+/// Whether `path` names something below the plugin's root other than
+/// `/internal`, whatever reads it next.
+///
+/// A URL parser removes tabs and newlines, takes `\` for `/` and resolves
+/// `%2e%2e` like `..`, and a server may decode a segment before it routes.
+/// So each segment is judged as written and as it decodes, and a path that
+/// reads differently after either is refused.
+fn has_safe_segments(path: &str) -> bool {
+    if !path.starts_with('/') || path.starts_with("//") {
         return false;
     }
-    let mut segments = path_only.split('/').filter(|s| !s.is_empty());
-    let Some(first) = segments.next() else {
-        return true;
-    };
-    if first.eq_ignore_ascii_case("internal") {
-        return false;
-    }
-    for seg in std::iter::once(first).chain(segments) {
-        if seg == "." || seg == ".." {
-            return false;
+    let mut is_first = true;
+    for segment in path.split('/').filter(|s| !s.is_empty()) {
+        let decoded = percent_decode_str(segment).decode_utf8_lossy();
+        for form in [segment, decoded.as_ref()] {
+            if form == "."
+                || form == ".."
+                || form.contains(['/', '\\'])
+                || form.chars().any(char::is_control)
+                || (is_first && form.eq_ignore_ascii_case("internal"))
+            {
+                return false;
+            }
         }
+        is_first = false;
     }
     true
+}
+
+/// The URL on the plugin's server for a proxied request, or `None` when
+/// `path` is not one the browser may reach.
+///
+/// `path` is the request path below `/plugins/{id}`, already decoded. Its
+/// segments are written into the URL one by one, each encoded again, so
+/// the plugin receives the segments that were checked and a `?`, `#` or
+/// `%` in one of them stays part of that segment.
+fn upstream_url(base_url: &str, path: &str, query: Option<&str>) -> Option<url::Url> {
+    if !has_safe_segments(path) {
+        return None;
+    }
+    let mut url = url::Url::parse(base_url).ok()?;
+    url.path_segments_mut()
+        .ok()?
+        .pop_if_empty()
+        .extend(path.split('/').skip(1));
+    url.set_query(query.filter(|q| !q.is_empty()));
+    Some(url)
 }
 
 // ---------------------------------------------------------------------------
@@ -648,6 +852,7 @@ pub struct PluginSessionCreated {
     plugin_id: String,
     iframe_url: String,
     iframe_allow: Vec<String>,
+    iframe_sandbox: &'static [&'static str],
     session_token: String,
     heartbeat_interval_ms: u64,
 }
@@ -657,18 +862,16 @@ pub async fn create_session(
     State(state): State<Arc<AppState>>,
     CurrentUser(user): CurrentUser,
     address: ClientAddress,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let connection = state.db.connection_for_user(&id, &user).await?;
-    start_plugin_session(&state, &user, &connection, None, &address.0, &headers).await
+    start_plugin_session(&state, &user, &connection, None, &address.0).await
 }
 
 /// `POST /api/tickets/{ticket}/plugin-session`
 pub async fn create_ticket_session(
     State(state): State<Arc<AppState>>,
     address: ClientAddress,
-    headers: HeaderMap,
     Path(ticket): Path<String>,
 ) -> Result<Response, ApiError> {
     let redeemed = tickets::redeem(&state, &ticket, &address.0).await?;
@@ -678,7 +881,6 @@ pub async fn create_ticket_session(
         &redeemed.connection,
         Some(redeemed.parameters),
         &address.0,
-        &headers,
     )
     .await
 }
@@ -689,7 +891,6 @@ async fn start_plugin_session(
     connection: &ConnectionRecord,
     overrides: Option<BTreeMap<String, String>>,
     peer_address: &str,
-    headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
     let is_ticket = overrides.is_some();
     state.plugins.ensure_all_fresh().await;
@@ -829,7 +1030,6 @@ async fn start_plugin_session(
             )
         }
     };
-    let iframe_url = format!("/plugins/{}{client_path}", plugin.id);
 
     let registration = state.sessions.register(
         session_id,
@@ -850,6 +1050,9 @@ async fn start_plugin_session(
     );
 
     let access_token = auth::new_token();
+    // The token in the path is what admits the client's requests: a
+    // sandboxed frame sends no cookies, and its relative URLs keep it.
+    let iframe_url = format!("/plugins/{}/{access_token}{client_path}", plugin.id);
     let (heartbeat_tx, mut heartbeat_rx) = watch::channel(0u64);
     let (close_tx, mut close_rx) = watch::channel(false);
 
@@ -932,37 +1135,32 @@ async fn start_plugin_session(
                 .unwrap_or_else(|e| e.into_inner());
             active.remove(&session_id);
         }
-
-        let _ = state_bg
+        // The WebSockets the gateway relays for this session close now,
+        // whatever the plugin does with the request below.
+        state_bg
             .plugins
-            .internal_delete(&plugin_bg, &format!("/internal/sessions/{session_id}"))
-            .send()
-            .await;
+            .sessions_ended
+            .send_modify(|n| *n = n.wrapping_add(1));
 
         sessions::history::record(&state_bg.db, &registration, status).await;
         drop(registration);
+
+        state_bg
+            .plugins
+            .notify_session_ended(&plugin_bg, session_id)
+            .await;
     });
 
-    let cookie = plugin_access_cookie(&plugin.id, &access_token, auth::is_https(headers));
-    let body = Json(PluginSessionCreated {
+    Ok(Json(PluginSessionCreated {
         session_id: session_id.to_string(),
         plugin_id: plugin.id,
         iframe_url,
         iframe_allow: proto.client.iframe_allow,
+        iframe_sandbox: IFRAME_SANDBOX,
         session_token: access_token,
         heartbeat_interval_ms: HEARTBEAT_INTERVAL_MS,
-    });
-    let mut response = body.into_response();
-    response.headers_mut().append(header::SET_COOKIE, cookie);
-    Ok(response)
-}
-
-fn plugin_access_cookie(plugin_id: &str, token: &str, secure: bool) -> HeaderValue {
-    let secure = if secure { "; Secure" } else { "" };
-    HeaderValue::from_str(&format!(
-        "{PLUGIN_ACCESS_COOKIE}={token}; Path=/plugins/{plugin_id}; HttpOnly; SameSite=Lax{secure}"
-    ))
-    .expect("plugin access cookie is ASCII")
+    })
+    .into_response())
 }
 
 async fn authorize_plugin_session(
@@ -1212,108 +1410,157 @@ pub async fn run_action(
 // ---------------------------------------------------------------------------
 // Isolated HTTP + WebSocket reverse proxy (`/plugins/{plugin_id}/*`)
 
+/// A request URI as the log may show it: the same, except that a plugin
+/// proxy URL loses its session token and its query string, where the
+/// plugin's client keeps a token of its own.
+pub fn loggable_uri(uri: &axum::http::Uri) -> std::borrow::Cow<'_, str> {
+    let Some(rest) = uri.path().strip_prefix("/plugins/") else {
+        return uri.to_string().into();
+    };
+    let mut segments = rest.splitn(3, '/');
+    let plugin_id = segments.next().unwrap_or_default();
+    match (segments.next(), segments.next()) {
+        (Some(_), Some(path)) => format!("/plugins/{plugin_id}/<session>/{path}").into(),
+        (Some(_), None) => format!("/plugins/{plugin_id}/<session>").into(),
+        (None, _) => uri.path().into(),
+    }
+}
+
+/// `/plugins/{plugin_id}/{session_token}`
 pub async fn proxy_root(
     State(state): State<Arc<AppState>>,
-    Peer(peer): Peer,
-    Path(plugin_id): Path<String>,
+    Path((plugin_id, token)): Path<(String, String)>,
     RawQuery(query): RawQuery,
     request: Request,
 ) -> Response {
-    proxy_inner(state, peer, plugin_id, String::new(), query, request).await
+    proxy_inner(state, plugin_id, token, String::new(), query, request).await
 }
 
+/// `/plugins/{plugin_id}/{session_token}/{*rest}`
 pub async fn proxy(
     State(state): State<Arc<AppState>>,
-    Peer(peer): Peer,
-    Path((plugin_id, rest)): Path<(String, String)>,
+    Path((plugin_id, token, rest)): Path<(String, String, String)>,
     RawQuery(query): RawQuery,
     request: Request,
 ) -> Response {
-    proxy_inner(state, peer, plugin_id, rest, query, request).await
+    proxy_inner(state, plugin_id, token, rest, query, request).await
 }
 
+/// Proxies one request of a plugin's client to the plugin.
+///
+/// The session token in the path is the whole credential. The client's
+/// frame has an opaque origin, so its requests are cross-origin and carry
+/// neither the gateway's cookies nor an `Origin` the gateway could check;
+/// what the gateway's own cookies allow plays no part here, which is also
+/// why a request from another site gains nothing.
 async fn proxy_inner(
     state: Arc<AppState>,
-    peer: Option<SocketAddr>,
     plugin_id: String,
+    token: String,
     rest: String,
     query: Option<String>,
     request: Request,
 ) -> Response {
-    let upstream_path = if rest.is_empty() {
-        "/".to_owned()
-    } else {
-        format!("/{}", rest.trim_start_matches('/'))
-    };
-    if !is_safe_plugin_path(&upstream_path) {
-        return ApiError::new(StatusCode::FORBIDDEN, "Forbidden plugin path.").into_response();
-    }
-
     let Some(plugin) = state.plugins.plugin(&plugin_id).cloned() else {
         return ApiError::not_found().into_response();
     };
+    let Some(session_id) = state.plugins.session_of_token(&plugin_id, &token) else {
+        return ApiError::unauthorized().into_response();
+    };
+    let upstream_path = format!("/{}", rest.trim_start_matches('/'));
+    let Some(target) = upstream_url(&plugin.base_url, &upstream_path, query.as_deref()) else {
+        return ApiError::new(StatusCode::FORBIDDEN, "Forbidden plugin path.").into_response();
+    };
 
     let (mut parts, body) = request.into_parts();
+    if parts.method == Method::OPTIONS
+        && parts
+            .headers
+            .contains_key(header::ACCESS_CONTROL_REQUEST_METHOD)
+    {
+        return preflight_response(&parts.headers);
+    }
+
     let is_ws = parts
         .headers
         .get(header::UPGRADE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
-    let is_mutating = matches!(
-        parts.method,
-        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
-    );
-    if (is_mutating || is_ws) && !auth::same_origin(&parts.headers) {
-        return ApiError::new(
-            StatusCode::FORBIDDEN,
-            "Cross-origin plugin request refused.",
-        )
-        .into_response();
-    }
-
-    if !authorize_proxy(&state, &plugin_id, &parts.headers, peer).await {
-        return ApiError::unauthorized().into_response();
-    }
-
-    let target_http = match &query {
-        Some(q) if !q.is_empty() => format!("{}{upstream_path}?{q}", plugin.base_url),
-        _ => format!("{}{upstream_path}", plugin.base_url),
-    };
-
     if is_ws {
         match WebSocketUpgrade::from_request_parts(&mut parts, &state).await {
-            Ok(ws) => return proxy_websocket(ws, &parts.headers, &target_http, plugin_id).await,
+            Ok(ws) => {
+                return proxy_websocket(
+                    state,
+                    ws,
+                    &parts.headers,
+                    target.as_str(),
+                    plugin_id,
+                    session_id,
+                )
+                .await;
+            }
             Err(rejection) => return rejection.into_response(),
         }
     }
 
-    proxy_http(state, Request::from_parts(parts, body), &target_http).await
+    proxy_http(state, Request::from_parts(parts, body), target.as_str()).await
 }
 
-async fn authorize_proxy(
-    state: &AppState,
-    plugin_id: &str,
-    headers: &HeaderMap,
-    peer: Option<SocketAddr>,
-) -> bool {
-    if auth::user_from_headers(state, headers, peer).await.is_ok() {
-        return true;
+/// Answers the preflight a browser sends before a cross-origin request
+/// with a method or header that is not "simple": the client may send what
+/// it asked for. Reading the session token off the URL already admitted it.
+fn preflight_response(request_headers: &HeaderMap) -> Response {
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    if let Some(method) = request_headers.get(header::ACCESS_CONTROL_REQUEST_METHOD) {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, method.clone());
     }
-    if let Some(token) = auth::cookie(headers, PLUGIN_ACCESS_COOKIE)
-        && state.plugins.has_active_token(plugin_id, token)
-    {
-        return true;
+    if let Some(wanted) = request_headers.get(header::ACCESS_CONTROL_REQUEST_HEADERS) {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, wanted.clone());
     }
-    if let Some(token) = headers
-        .get(PLUGIN_SESSION_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        && state.plugins.has_active_token(plugin_id, token)
-    {
-        return true;
-    }
-    false
+    headers.insert(
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static("600"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Headers of every proxied response that the gateway decides, not the
+/// plugin.
+///
+/// - CORS: the client's origin is opaque, so its scripts, workers and
+///   `fetch` calls are cross-origin and need the permission. `*` is safe
+///   since the URL holds the credential and no cookie is involved.
+/// - `Content-Security-Policy: sandbox`: a client document gets its opaque
+///   origin wherever it is opened. Any policy of the plugin's stays.
+/// - `Referrer-Policy`: the session token in the URL goes nowhere else.
+fn set_isolation_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        HeaderValue::from_static("*"),
+    );
+    headers.append(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_str(&format!("sandbox {}", IFRAME_SANDBOX.join(" ")))
+            .expect("sandbox tokens are ASCII"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("cross-origin"),
+    );
 }
 
 fn is_hop_by_hop(name: &HeaderName) -> bool {
@@ -1334,12 +1581,26 @@ fn should_strip_request_header(name: &HeaderName) -> bool {
     is_hop_by_hop(name)
         || matches!(
             name.as_str(),
-            "cookie" | "authorization" | "host" | "content-length" | PLUGIN_SESSION_HEADER
+            "cookie"
+                | "authorization"
+                | "host"
+                | "content-length"
+                // Names the URL that holds the session token.
+                | "referer"
+                | PLUGIN_SESSION_HEADER
         )
 }
 
 fn should_strip_response_header(name: &HeaderName) -> bool {
-    is_hop_by_hop(name) || matches!(name.as_str(), "set-cookie" | "content-length")
+    is_hop_by_hop(name)
+        || matches!(name.as_str(), "set-cookie" | "content-length")
+        // The gateway answers for cross-origin access; see
+        // `set_isolation_headers`.
+        || name.as_str().starts_with("access-control-")
+        || matches!(
+            name.as_str(),
+            "referrer-policy" | "cross-origin-resource-policy"
+        )
 }
 
 async fn proxy_http(state: Arc<AppState>, request: Request, target_url: &str) -> Response {
@@ -1398,6 +1659,7 @@ async fn proxy_http(state: Arc<AppState>, request: Request, target_url: &str) ->
                 resp_headers.append(axum_name, axum_value);
             }
         }
+        set_isolation_headers(resp_headers);
     }
     let stream = upstream.bytes_stream();
     builder
@@ -1406,10 +1668,12 @@ async fn proxy_http(state: Arc<AppState>, request: Request, target_url: &str) ->
 }
 
 async fn proxy_websocket(
+    state: Arc<AppState>,
     ws: WebSocketUpgrade,
     browser_headers: &HeaderMap,
     http_target: &str,
     plugin_id: String,
+    session_id: Uuid,
 ) -> Response {
     let ws_target = if let Some(rest) = http_target.strip_prefix("https://") {
         format!("wss://{rest}")
@@ -1474,7 +1738,9 @@ async fn proxy_websocket(
         None => ws,
     };
 
-    ws.on_upgrade(move |browser_ws| relay_websocket(browser_ws, upstream_ws, plugin_id))
+    ws.on_upgrade(move |browser_ws| {
+        relay_websocket(state, browser_ws, upstream_ws, plugin_id, session_id)
+    })
 }
 
 struct PluginWsGuard {
@@ -1495,13 +1761,26 @@ impl Drop for PluginWsGuard {
     }
 }
 
+/// Relays frames both ways until either side closes or the session that
+/// opened the WebSocket ends: its browser closed it or stopped its
+/// heartbeats, an administrator ended it, or access was revoked.
 async fn relay_websocket(
+    state: Arc<AppState>,
     browser_ws: WebSocket,
     upstream_ws: tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
     plugin_id: String,
+    session_id: Uuid,
 ) {
+    let mut sessions_ended = state.plugins.sessions_ended.subscribe();
+    let session_over = async {
+        while state.plugins.is_session_live(session_id) {
+            if sessions_ended.changed().await.is_err() {
+                return std::future::pending().await;
+            }
+        }
+    };
     let _ws_guard = PluginWsGuard::new(plugin_id.clone());
     let to_plugin_bytes = counter!(
         "molcajete_gateway_plugin_ws_relayed_bytes_total",
@@ -1510,7 +1789,7 @@ async fn relay_websocket(
     );
     let to_browser_bytes = counter!(
         "molcajete_gateway_plugin_ws_relayed_bytes_total",
-        "plugin" => plugin_id,
+        "plugin" => plugin_id.clone(),
         "direction" => "to_browser",
     );
 
@@ -1578,9 +1857,20 @@ async fn relay_websocket(
         }
     };
 
-    tokio::select! {
-        () = browser_to_upstream => {}
-        () = upstream_to_browser => {}
+    let is_session_over = tokio::select! {
+        () = browser_to_upstream => false,
+        () = upstream_to_browser => false,
+        () = session_over => true,
+    };
+    if is_session_over {
+        debug!(plugin = %plugin_id, "closing plugin WebSocket of an ended session");
+        let _ = b_tx
+            .send(AxumWsMessage::Close(Some(axum::extract::ws::CloseFrame {
+                code: axum::extract::ws::close_code::NORMAL,
+                reason: "Session ended.".into(),
+            })))
+            .await;
+        let _ = u_tx.send(TungWsMessage::Close(None)).await;
     }
 }
 
@@ -1599,5 +1889,47 @@ mod tests {
         assert!(!is_safe_plugin_path("/Internal/sessions"));
         assert!(!is_safe_plugin_path("/client/../internal/sessions"));
         assert!(!is_safe_plugin_path("/client/./secret"));
+        assert!(!is_safe_plugin_path("/\tinternal/sessions"));
+        assert!(!is_safe_plugin_path("/client/%2e%2e/internal/sessions"));
+        assert!(!is_safe_plugin_path("/%69nternal/sessions"));
+        assert!(!is_safe_plugin_path("/client\\..\\internal"));
+        assert!(!is_safe_plugin_path("/client/a%2Fb"));
+    }
+
+    #[test]
+    fn keeps_session_tokens_out_of_logged_uris() {
+        let shown = |uri: &str| loggable_uri(&uri.parse().unwrap()).into_owned();
+        assert_eq!(
+            shown("/plugins/voxl/0123abcd/client/index.html?session=xyz"),
+            "/plugins/voxl/<session>/client/index.html"
+        );
+        assert_eq!(shown("/plugins/voxl/0123abcd"), "/plugins/voxl/<session>");
+        assert_eq!(shown("/plugins/voxl"), "/plugins/voxl");
+        assert_eq!(shown("/api/connections?x=1"), "/api/connections?x=1");
+    }
+
+    #[test]
+    fn builds_upstream_urls_from_checked_segments() {
+        let url = |path, query| {
+            upstream_url("http://plugin:4830/base", path, query).map(|u| u.to_string())
+        };
+        assert_eq!(url("/", None).as_deref(), Some("http://plugin:4830/base/"));
+        assert_eq!(
+            url("/client/index.html", Some("session=a%20b")).as_deref(),
+            Some("http://plugin:4830/base/client/index.html?session=a%20b")
+        );
+        assert_eq!(
+            url("/ws", Some("")).as_deref(),
+            Some("http://plugin:4830/base/ws")
+        );
+        // What was data in a segment of the request stays data upstream.
+        assert_eq!(
+            url("/files/a?b#c", None).as_deref(),
+            Some("http://plugin:4830/base/files/a%3Fb%23c")
+        );
+        assert_eq!(url("/internal/sessions", None), None);
+        assert_eq!(url("/\tinternal/sessions", None), None);
+        assert_eq!(url("/client/%2e%2e/internal", None), None);
+        assert_eq!(url("//internal/sessions", None), None);
     }
 }

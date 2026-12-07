@@ -38,6 +38,13 @@ const styles = stylex.create({
   },
 });
 
+/**
+ * The plugin's client runs in a sandboxed frame with an opaque origin, which
+ * no `targetOrigin` can name. What the host sends there (theme, locale,
+ * connection name) is nothing a page that replaced the client may not see.
+ */
+const PLUGIN_FRAME_ORIGIN = '*';
+
 /** Wait briefly after iframe load before auto-revealing plugins that omit bridge events. */
 const IFRAME_LOAD_FALLBACK_MS = 2000;
 
@@ -67,7 +74,7 @@ export default function PluginSessionPage({connectionId, connectionName, ticket,
     if (!active) return;
     sessionRef.current = null;
     try {
-      iframeRef.current?.contentWindow?.postMessage(buildHostDisconnectMessage(), window.location.origin);
+      iframeRef.current?.contentWindow?.postMessage(buildHostDisconnectMessage(), PLUGIN_FRAME_ORIGIN);
     } catch {
       // Ignore postMessage errors during teardown.
     }
@@ -141,7 +148,7 @@ export default function PluginSessionPage({connectionId, connectionName, ticket,
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return;
+      // The frame's origin is opaque ("null"), so the window it came from is what identifies it.
       if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
       const msg = parsePluginMessage(event.data);
       if (!msg) return;
@@ -157,7 +164,7 @@ export default function PluginSessionPage({connectionId, connectionName, ticket,
               locale,
               connectionName,
             }),
-            window.location.origin,
+            PLUGIN_FRAME_ORIGIN,
           );
           break;
         case 'molcajete:plugin:status':
@@ -230,6 +237,8 @@ export default function PluginSessionPage({connectionId, connectionName, ticket,
           ref={iframeRef}
           src={session.iframeUrl}
           allow={session.iframeAllow.join('; ')}
+          sandbox={session.iframeSandbox.join(' ')}
+          referrerPolicy="no-referrer"
           title={connectionName}
           onLoad={onIframeLoad}
           {...stylex.props(styles.frame)}

@@ -515,8 +515,8 @@ fn router(state: Arc<AppState>) -> Router {
     let app = Router::new()
         .nest("/api", api)
         .route("/websocket-tunnel", get(websocket_tunnel))
-        .route("/plugins/{plugin_id}", any(plugins::proxy_root))
-        .route("/plugins/{plugin_id}/{*rest}", any(plugins::proxy))
+        .route("/plugins/{plugin_id}/{token}", any(plugins::proxy_root))
+        .route("/plugins/{plugin_id}/{token}/{*rest}", any(plugins::proxy))
         .route("/healthz", get(|| async { "ok" }));
     let static_dir = state
         .runtime()
@@ -543,7 +543,16 @@ fn router(state: Arc<AppState>) -> Router {
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-cache"),
         ))
-        .layer(TraceLayer::new_for_http())
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|request: &axum::extract::Request| {
+                tracing::debug_span!(
+                    "request",
+                    method = %request.method(),
+                    uri = %plugins::loggable_uri(request.uri()),
+                    version = ?request.version(),
+                )
+            }),
+        )
         .with_state(state)
 }
 

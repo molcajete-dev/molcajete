@@ -3220,6 +3220,7 @@ dependencies = [
  "molcajete-protocol",
  "molcajete-telemetry",
  "openidconnect",
+ "percent-encoding",
  "qrcode",
  "rand 0.9.5",
  "reqwest",
