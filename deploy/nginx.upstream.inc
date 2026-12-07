@@ -1,4 +1,4 @@
-# Shared upstream settings, copied next to nas-nginx.conf as
+# Shared upstream settings, copied next to nginx.conf as
 # conf.d/molcajete.upstream.inc. Tailnet IP of the molcajete ingress.
 proxy_pass https://100.64.0.1;
 proxy_http_version 1.1;

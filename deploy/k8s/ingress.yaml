@@ -1,5 +1,5 @@
-# Tailnet-only upstream for the NAS reverse proxy (deploy/nas-nginx.conf),
-# like the zot registry: https://molcajete.<tailnet>.ts.net
+# Tailnet-only upstream for the nginx reverse proxy (deploy/nginx.conf):
+# https://molcajete.<tailnet>.ts.net
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
