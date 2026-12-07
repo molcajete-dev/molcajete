@@ -56,7 +56,7 @@ The reference client draws each layer on a 2D `<canvas>` on the page's main thre
 
 ## Features
 
-- **Remote desktops and terminals**: VNC, RDP, and SSH via `molcajeted` or stock `guacd` (plus Telnet and Kubernetes via stock `guacd`). RDP supports dynamic window resizing and HiDPI display scaling; SSH bundles DejaVu Sans Mono + NanumGothicCoding for Korean/CJK text, clickable links, touch scrolling/selection/pinch-to-zoom, and mobile/desktop key bars with standalone PWA support on iPadOS and keyboard-capture full screen on desktop Chromium.
+- **Remote desktops and terminals**: VNC, RDP, and SSH via `molcajeted` or stock `guacd` (plus Telnet and Kubernetes via stock `guacd`). RDP supports dynamic window resizing and HiDPI display scaling; SSH bundles DejaVu Sans Mono, NanumGothicCoding for Korean/CJK text and Noto Emoji for monochrome emoji, with clickable links, touch scrolling/selection/pinch-to-zoom, and mobile/desktop key bars with standalone PWA support on iPadOS and keyboard-capture full screen on desktop Chromium.
 - **Sessions that survive a reload**: `molcajeted` holds dropped tunnels for a configurable grace period (default 120 s RDP/VNC, 300 s SSH) while pausing remote display updates, letting the same browser seamlessly reattach after reloads or short outages.
 - **IronRDP's web client for RDP**: connections can open with [IronRDP](https://github.com/Devolutions/IronRDP)'s browser client (`rdp-relay`) using one-time credentials while keeping stored server passwords on `molcajeted`.
 - **File transfer**: SFTP in SSH and a shared drive (`\\tsclient\<name>`) in RDP with drag-and-drop uploads, streaming disk downloads in Chrome/Edge, direction blocks, and `max-file-size` limits.
@@ -161,7 +161,7 @@ Start at [docs/README.md](docs/README.md) or jump straight to a topic:
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE); see [NOTICE](NOTICE). Keysym tables and protocol behaviour are derived from Apache Guacamole (Apache-2.0). Bundled fonts keep their own licenses: DejaVu Sans Mono ([`crates/daemon/assets/fonts/LICENSE`](crates/daemon/assets/fonts/LICENSE)) and NanumGothicCoding ([`crates/daemon/assets/fonts/OFL-NanumGothicCoding.txt`](crates/daemon/assets/fonts/OFL-NanumGothicCoding.txt)).
+Licensed under the [Apache License 2.0](LICENSE); see [NOTICE](NOTICE). Keysym tables and protocol behaviour are derived from Apache Guacamole (Apache-2.0). Bundled fonts keep their own licenses: DejaVu Sans Mono ([`crates/daemon/assets/fonts/LICENSE`](crates/daemon/assets/fonts/LICENSE)) NanumGothicCoding ([`crates/daemon/assets/fonts/OFL-NanumGothicCoding.txt`](crates/daemon/assets/fonts/OFL-NanumGothicCoding.txt)) and Noto Emoji ([`crates/daemon/assets/fonts/OFL-NotoEmoji.txt`](crates/daemon/assets/fonts/OFL-NotoEmoji.txt)).
 
 Video encoders are external to this project: `molcajeted` executes system `ffmpeg` as a separate process without linking its libraries (unless built optionally with `--features openh264`). Check codec licensing applicable to your distribution of `ffmpeg` or OpenH264.
 
