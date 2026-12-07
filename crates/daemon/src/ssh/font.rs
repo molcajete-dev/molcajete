@@ -663,6 +663,58 @@ mod tests {
     }
 
     #[test]
+    fn emoji_render_with_the_builtin_fallback() {
+        let mut fonts = Fonts::load(&FontOptions::default());
+        let m = fonts.metrics();
+        // 🌐 is what starship puts before the host name of an SSH session.
+        for c in ['🌐', '😀', '🚀', '🦀'] {
+            let Some(Source::Fallback(i)) = fonts.source_for(c) else {
+                panic!("no face for {c}");
+            };
+            assert_eq!(fonts.fallback_paths[i], PathBuf::from(BUILTIN_EMOJI));
+            let mask = fonts.glyph(c, false, 2).unwrap();
+            assert_eq!((mask.width, mask.height), (m.width * 2, m.height));
+            // Not the .notdef box of the primary font, which is what a
+            // character without a face gets.
+            let notdef = draw_glyph(
+                &fonts.regular,
+                GlyphId(0),
+                fonts.px_per_em,
+                mask.width,
+                mask.height,
+                m.baseline,
+                false,
+            );
+            assert_ne!(*mask, notdef, "{c} is drawn as .notdef");
+            // Fills both cells: ink in the outer quarter on either side.
+            let quarter = (m.width / 2) as usize;
+            let width = mask.width as usize;
+            let ink = |range: std::ops::Range<usize>| {
+                mask.data
+                    .chunks_exact(width)
+                    .map(|row| row[range.clone()].iter().map(|&a| a as u32).sum::<u32>())
+                    .sum::<u32>()
+            };
+            assert!(ink(0..quarter) > 0 && ink(width - quarter..width) > 0);
+        }
+        // Hangul still comes from the CJK face, ahead of the emoji one.
+        let Some(Source::Fallback(i)) = fonts.source_for('한') else {
+            panic!("no face for Hangul");
+        };
+        assert_eq!(fonts.fallback_paths[i], PathBuf::from(BUILTIN_CJK));
+    }
+
+    #[test]
+    fn emoji_modifiers_leave_no_box() {
+        // A variation selector or a zero-width joiner is stored with the
+        // emoji before it and drawn over it; it must not have ink.
+        let mut fonts = Fonts::load(&FontOptions::default());
+        for c in ['\u{fe0e}', '\u{fe0f}', '\u{200d}'] {
+            assert!(fonts.glyph(c, false, 2).is_none(), "{c:?} has ink");
+        }
+    }
+
+    #[test]
     fn ranks_fallback_candidates() {
         let paths: Vec<PathBuf> = [
             "/f/NotoSans-Regular.ttf",

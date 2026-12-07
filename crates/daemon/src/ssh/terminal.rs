@@ -275,6 +275,22 @@ mod tests {
     }
 
     #[test]
+    fn emoji_take_two_cells() {
+        let mut t = terminal(10, 2);
+        // The second one has a variation selector, which takes no cell.
+        t.feed("🌐a❤\u{fe0f}b".as_bytes());
+        let grid = t.term().grid();
+        let row = &grid[alacritty_terminal::index::Line(0)];
+        use alacritty_terminal::term::cell::Flags;
+        assert_eq!(row[Column(0)].c, '🌐');
+        assert!(row[Column(0)].flags.contains(Flags::WIDE_CHAR));
+        assert!(row[Column(1)].flags.contains(Flags::WIDE_CHAR_SPACER));
+        assert_eq!(row[Column(2)].c, 'a');
+        assert_eq!(row[Column(3)].c, '❤');
+        assert_eq!(row[Column(3)].zerowidth(), Some(&['\u{fe0f}'][..]));
+    }
+
+    #[test]
     fn scrollback_and_selection_in_history() {
         let mut t = terminal(10, 3);
         for i in 0..10 {
