@@ -1,6 +1,6 @@
 //! Fonts for the terminal: the bundled DejaVu Sans Mono, optional
 //! user-selected fonts, fallback fonts for glyphs the primary font lacks
-//! (CJK, Hangul…), cell metrics and a cache of rasterised glyphs.
+//! (CJK, Hangul, emoji…), cell metrics and a cache of rasterised glyphs.
 //!
 //! Glyphs are rasterised into coverage masks the exact size of the cells
 //! they occupy, so drawing a cell is a matter of blending its mask between
@@ -23,6 +23,12 @@ const NANUM_GOTHIC_CODING: &[u8] =
     include_bytes!("../../assets/fonts/NanumGothicCoding-Regular.ttf");
 /// Pseudo path under which the built-in fallback appears in the fallback list.
 const BUILTIN_CJK: &str = "builtin:NanumGothicCoding-Regular.ttf";
+/// Built-in emoji fallback: Noto Emoji, whose glyphs are monochrome
+/// outlines and so become coverage masks like any other glyph. SIL Open
+/// Font License 1.1.
+const NOTO_EMOJI: &[u8] = include_bytes!("../../assets/fonts/NotoEmoji.ttf");
+/// Pseudo path of the built-in emoji fallback.
+const BUILTIN_EMOJI: &str = "builtin:NotoEmoji.ttf";
 
 /// Font families served by the bundled DejaVu Sans Mono.
 const BUNDLED_NAMES: &[&str] = &["monospace", "mono", "dejavusansmono", "dejavu"];
@@ -183,9 +189,11 @@ impl Fonts {
         let px_per_em = px_per_em(options.size_pt, dpi);
         let metrics = cell_metrics(&regular, px_per_em);
 
-        // User fonts first, then the built-in CJK face, then system fonts.
+        // User fonts first, then the built-in CJK and emoji faces, then
+        // system fonts.
         let mut fallback_paths = user_files;
         fallback_paths.push(PathBuf::from(BUILTIN_CJK));
+        fallback_paths.push(PathBuf::from(BUILTIN_EMOJI));
         fallback_paths.extend(rank_fallbacks(system_fonts()));
         fallback_paths.dedup();
         fallback_paths.truncate(MAX_FALLBACKS);
@@ -388,10 +396,10 @@ fn load_font_file(path: &Path) -> Option<FontArc> {
     if let Some(font) = cache.lock().ok()?.get(path) {
         return font.clone();
     }
-    let data = if path.as_os_str() == BUILTIN_CJK {
-        Ok(NANUM_GOTHIC_CODING.to_vec())
-    } else {
-        std::fs::read(path)
+    let data = match path.to_str() {
+        Some(BUILTIN_CJK) => Ok(NANUM_GOTHIC_CODING.to_vec()),
+        Some(BUILTIN_EMOJI) => Ok(NOTO_EMOJI.to_vec()),
+        _ => std::fs::read(path),
     };
     let font = data
         .map_err(|e| e.to_string())
@@ -529,7 +537,9 @@ fn is_styled(path: &Path) -> bool {
 }
 
 /// Fallback candidates among `fonts`, best first (see
-/// [`FALLBACK_PRIORITY`]); regular faces only.
+/// [`FALLBACK_PRIORITY`]); regular faces only. Emoji fonts are left out:
+/// the usual ones hold colour bitmaps or layers, which have no outline to
+/// make a coverage mask from, and the built-in Noto Emoji covers emoji.
 fn rank_fallbacks(fonts: &[PathBuf]) -> Vec<PathBuf> {
     let mut ranked: Vec<(usize, String, &PathBuf)> = fonts
         .iter()
