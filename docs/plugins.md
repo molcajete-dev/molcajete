@@ -192,7 +192,8 @@ The `<iframe>` carries `sandbox="allow-scripts allow-pointer-lock allow-download
 - `document.cookie`, `localStorage`, `sessionStorage` and IndexedDB throw; keep state in memory or on the plugin's server.
 - `location.href` and `location.origin` still name the gateway's URL, so relative URLs and `new URL('../ws', location.href)` work as before. `self.origin` is `"null"`.
 - `fetch`, module scripts, fonts and audio worklet modules load cross-origin; the gateway supplies the CORS headers. Requests are sent without credentials.
-- `new Worker('worker.js')` throws, since a worker's script must share the document's origin. Start it from a blob instead: `new Worker(URL.createObjectURL(new Blob(['importScripts("' + new URL('worker.js', location.href) + '")'])))`.
+- `new Worker('worker.js')` throws, since a worker's script must share the document's origin. Start it from a `data:` URL that imports the script instead: `new Worker('data:text/javascript,' + encodeURIComponent('importScripts(' + JSON.stringify(new URL('worker.js', location.href).href) + ');'))`. Do not use a blob URL for this: Chrome does not treat a blob made by an opaque origin as a secure context, so the worker starts but lacks the APIs limited to one, such as WebCodecs (`VideoDecoder`, `AudioDecoder`).
+- A worker is a context of its own. Have it check for the APIs it needs and report to the page when one is missing; the page having `VideoDecoder` does not mean its worker has it.
 - A link's `download` attribute is ignored for these URLs; answer downloads with `Content-Disposition: attachment`.
 - No popups, modal dialogs (`alert`, `confirm`), form submission or top-level navigation.
 
