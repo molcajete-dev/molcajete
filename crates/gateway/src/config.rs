@@ -1074,24 +1074,53 @@ impl PluginConfig {
         self.url.trim().trim_end_matches('/').to_owned()
     }
 
-    /// Reads the shared secret from `shared_secret_file` or `shared_secret`.
-    pub fn resolve_secret(&self) -> anyhow::Result<Option<String>> {
-        if let Some(path) = &self.shared_secret_file {
-            let secret = std::fs::read_to_string(path).with_context(|| {
-                format!(
-                    "reading plugins.{}.shared_secret_file {}",
-                    self.id,
-                    path.display()
-                )
-            })?;
-            return Ok(Some(secret.trim().to_owned()).filter(|s| !s.is_empty()));
+    /// The environment variables that may hold this plugin's shared secret
+    /// (a file's path, then the secret itself): the id in upper case with
+    /// `-` as `_`, as in `MOLCAJETE_PLUGIN_SUNSHINE_SHARED_SECRET_FILE`.
+    pub fn secret_env_names(&self) -> (String, String) {
+        let id = self.id.to_ascii_uppercase().replace('-', "_");
+        (
+            format!("MOLCAJETE_PLUGIN_{id}_SHARED_SECRET_FILE"),
+            format!("MOLCAJETE_PLUGIN_{id}_SHARED_SECRET"),
+        )
+    }
+
+    /// The shared secret, which every plugin needs: it is all that keeps
+    /// whoever can reach the plugin from its `/internal/*` endpoints, which
+    /// take decrypted credentials and start sessions.
+    ///
+    /// Read from `shared_secret_file` or `shared_secret`, else from the
+    /// environment ([`Self::secret_env_names`]), so that a plugin named
+    /// with `--plugin` alone can have one too.
+    pub fn resolve_secret(&self) -> anyhow::Result<String> {
+        self.resolve_secret_from(|name| std::env::var(name).ok())
+    }
+
+    fn resolve_secret_from(&self, env: impl Fn(&str) -> Option<String>) -> anyhow::Result<String> {
+        let (file_var, secret_var) = self.secret_env_names();
+        let read = |path: &std::path::Path, source: &str| {
+            std::fs::read_to_string(path).with_context(|| {
+                format!("plugin {:?}: reading {source} {}", self.id, path.display())
+            })
+        };
+        let secret = if let Some(path) = &self.shared_secret_file {
+            Some(read(path, "shared_secret_file")?)
+        } else if let Some(secret) = &self.shared_secret {
+            Some(secret.clone())
+        } else if let Some(path) = env(&file_var).filter(|p| !p.trim().is_empty()) {
+            Some(read(std::path::Path::new(path.trim()), &file_var)?)
+        } else {
+            env(&secret_var)
+        };
+        match secret.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(secret) => Ok(secret.to_owned()),
+            None => bail!(
+                "plugin {:?}: a shared secret is required; set shared_secret or \
+                 shared_secret_file in [[plugins]], or {secret_var} or {file_var} \
+                 in the environment, and give the plugin the same secret",
+                self.id
+            ),
         }
-        Ok(self
-            .shared_secret
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned))
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
@@ -1636,10 +1665,26 @@ mod tests {
             ok.plugins[0].normalized_url(),
             "http://molcajete-sunshine:4830"
         );
+        let no_env = |_: &str| None;
         assert_eq!(
-            ok.plugins[0].resolve_secret().unwrap().as_deref(),
-            Some("dev-secret")
+            ok.plugins[0].resolve_secret_from(no_env).unwrap(),
+            "dev-secret"
         );
+
+        // A plugin without a secret in the file takes it from the
+        // environment, and does not start without one.
+        let bare = &parse_plugins_env("my-plugin=http://localhost:4830").unwrap()[0];
+        let error = bare.resolve_secret_from(no_env).unwrap_err().to_string();
+        assert!(
+            error.contains("MOLCAJETE_PLUGIN_MY_PLUGIN_SHARED_SECRET"),
+            "{error}"
+        );
+        let from_env = |name: &str| {
+            (name == "MOLCAJETE_PLUGIN_MY_PLUGIN_SHARED_SECRET").then(|| " env-secret\n".to_owned())
+        };
+        assert_eq!(bare.resolve_secret_from(from_env).unwrap(), "env-secret");
+        let blank = |_: &str| Some("  ".to_owned());
+        assert!(bare.resolve_secret_from(blank).is_err());
 
         for bad in [
             "[[plugins]]\nid = \"Bad\"\nurl = \"http://localhost:4830\"",

@@ -691,6 +691,16 @@ pub async fn update_connection(
     let c = validate_connection(body, |p| {
         state.plugins.has_protocol(p) || before.protocol == p
     })?;
+    // Which parameters of a plugin's protocol are credentials is known from
+    // its manifest alone. Without one, a new value would be stored in
+    // plain text.
+    if !PROTOCOLS.contains(&c.protocol.as_str()) && !state.plugins.knows_protocol(&c.protocol) {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The plugin providing this protocol has not been reachable since the gateway \
+             started, so its connections cannot be changed yet.",
+        ));
+    }
     let extra_secrets = state.plugins.secret_parameters_for(&c.protocol);
     let mut updated = state
         .db
