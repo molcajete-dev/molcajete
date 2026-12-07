@@ -1,6 +1,6 @@
 //! External protocol plugin host: manifest discovery, secret sealing,
-//! setup actions, session lifecycle, ticket support, and isolated HTTP/WS
-//! reverse proxy.
+//! setup actions, session lifecycle, ticket support, and the reverse proxy
+//! that a session's token opens for the plugin's sandboxed client.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,7 +28,27 @@ struct MockPluginState {
     actions_received: Mutex<Vec<Value>>,
     proxy_saw_cookie: AtomicBool,
     proxy_saw_auth: AtomicBool,
+    proxy_saw_referer: AtomicBool,
     ws_saw_cookie: AtomicBool,
+}
+
+/// Opens a plugin session on `connection_id` and returns its id and the
+/// URL prefix that the session's token opens: `/plugins/mock/<token>`.
+async fn open_session(app: &TestApp, cookie: &str, connection_id: &str) -> (String, String) {
+    let session = app
+        .call(
+            cookie,
+            Method::POST,
+            &format!("/api/connections/{connection_id}/plugin-session"),
+            json!({}),
+            StatusCode::OK,
+        )
+        .await;
+    let token = session["sessionToken"].as_str().unwrap();
+    (
+        session["sessionId"].as_str().unwrap().to_owned(),
+        format!("/plugins/mock/{token}"),
+    )
 }
 
 fn check_bearer(headers: &HeaderMap) -> bool {
@@ -147,9 +167,17 @@ async fn mock_client(State(state): State<Arc<MockPluginState>>, headers: HeaderM
     if headers.contains_key(header::AUTHORIZATION) {
         state.proxy_saw_auth.store(true, Ordering::SeqCst);
     }
+    if headers.contains_key(header::REFERER) {
+        state.proxy_saw_referer.store(true, Ordering::SeqCst);
+    }
     (
         StatusCode::OK,
-        [(header::SET_COOKIE, "evil=1; Path=/")],
+        [
+            (header::SET_COOKIE, "evil=1; Path=/"),
+            (header::ACCESS_CONTROL_ALLOW_ORIGIN, "https://evil.example"),
+            (header::ACCESS_CONTROL_ALLOW_CREDENTIALS, "true"),
+            (header::CONTENT_SECURITY_POLICY, "default-src 'self'"),
+        ],
         "mock-client-ok",
     )
         .into_response()
@@ -402,10 +430,15 @@ async fn seals_plugin_secrets_runs_actions_and_manages_sessions() {
         .await;
     let session_id = session["sessionId"].as_str().unwrap().to_owned();
     assert_eq!(session["pluginId"], "mock");
+    let bob_token = session["sessionToken"].as_str().unwrap().to_owned();
     assert_eq!(
         session["iframeUrl"],
-        "/plugins/mock/client/index.html?session=mock-session-token"
+        format!("/plugins/mock/{bob_token}/client/index.html?session=mock-session-token")
     );
+    // The client's frame gets an origin of its own.
+    let sandbox = session["iframeSandbox"].as_array().unwrap();
+    assert!(sandbox.contains(&json!("allow-scripts")));
+    assert!(!sandbox.contains(&json!("allow-same-origin")));
     assert_eq!(
         session["iframeAllow"],
         json!(["fullscreen", "pointer-lock", "gamepad"])
@@ -470,47 +503,118 @@ async fn seals_plugin_secrets_runs_actions_and_manages_sessions() {
     }
     assert!(recorded, "connection history was not recorded");
 
-    // Proxy security & WebSocket tests.
+    // The token of the ended session opens nothing any more.
     assert_eq!(
-        app.get("/plugins/mock/client/index.html", None)
+        app.get(
+            &format!("/plugins/mock/{bob_token}/client/index.html"),
+            Some(&bob)
+        )
+        .await
+        .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Proxy security & WebSocket tests, on a live session.
+    let (_, prefix) = open_session(&app, &admin, "sun-pc").await;
+    // A gateway login opens no plugin URL: only a session's token does.
+    assert_eq!(
+        app.get("/plugins/mock/client/index.html", Some(&admin))
             .await
             .status(),
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        app.get("/plugins/mock/internal/secret", Some(&admin))
+        app.get("/plugins/other/x/client/index.html", Some(&admin))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.get(&format!("{prefix}/internal/secret"), None)
             .await
             .status(),
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        app.get("/plugins/mock/client/../internal/secret", Some(&admin))
+        app.get(&format!("{prefix}/client/../internal/secret"), None)
             .await
             .status(),
         StatusCode::FORBIDDEN
     );
 
-    let proxied = app
-        .get("/plugins/mock/client/index.html", Some(&admin))
-        .await;
+    // The token alone admits the request, as from the sandboxed frame.
+    let request = Request::get(format!("{prefix}/client/index.html"))
+        .header(header::ORIGIN, "null")
+        .header(header::REFERER, format!("http://gateway{prefix}/x"))
+        .header(header::COOKIE, &admin)
+        .body(Body::empty())
+        .unwrap();
+    let proxied = app.send(request).await;
     assert_eq!(proxied.status(), StatusCode::OK);
+    let headers = proxied.headers();
     // Downstream Set-Cookie from plugin must be stripped.
-    assert!(proxied.headers().get(header::SET_COOKIE).is_none());
+    assert!(headers.get(header::SET_COOKIE).is_none());
+    // Cross-origin access is the gateway's to grant, not the plugin's.
+    assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+    assert!(
+        headers
+            .get(header::ACCESS_CONTROL_ALLOW_CREDENTIALS)
+            .is_none()
+    );
+    assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+    // The plugin's policy stays, and the sandbox is added to it.
+    let policies: Vec<_> = headers
+        .get_all(header::CONTENT_SECURITY_POLICY)
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect();
+    assert!(policies.contains(&"default-src 'self'"), "{policies:?}");
+    assert!(
+        policies
+            .iter()
+            .any(|p| p.starts_with("sandbox allow-scripts") && !p.contains("allow-same-origin")),
+        "{policies:?}"
+    );
     let body = axum::body::to_bytes(proxied.into_body(), 1 << 20)
         .await
         .unwrap();
     assert_eq!(body.as_ref(), b"mock-client-ok");
-    // Upstream must never see the browser's login cookie.
+    // Upstream must never see the browser's login cookie or the token's URL.
     assert!(!plugin_state.proxy_saw_cookie.load(Ordering::SeqCst));
     assert!(!plugin_state.proxy_saw_auth.load(Ordering::SeqCst));
+    assert!(!plugin_state.proxy_saw_referer.load(Ordering::SeqCst));
+
+    // The preflight for a request with a method or header of its own.
+    let preflight = Request::builder()
+        .method(Method::OPTIONS)
+        .uri(format!("{prefix}/client/index.html"))
+        .header(header::ORIGIN, "null")
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, "PUT")
+        .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "x-mock-upload")
+        .body(Body::empty())
+        .unwrap();
+    let allowed = app.send(preflight).await;
+    assert_eq!(allowed.status(), StatusCode::NO_CONTENT);
+    assert_eq!(allowed.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "*");
+    assert_eq!(
+        allowed.headers()[header::ACCESS_CONTROL_ALLOW_METHODS],
+        "PUT"
+    );
+    assert_eq!(
+        allowed.headers()[header::ACCESS_CONTROL_ALLOW_HEADERS],
+        "x-mock-upload"
+    );
 
     // WebSocket proxy echoes text & binary without forwarding login cookies.
-    let mut ws_req = format!("ws://{gw_addr}/plugins/mock/ws")
+    let mut ws_req = format!("ws://{gw_addr}{prefix}/ws")
         .into_client_request()
         .unwrap();
     ws_req
         .headers_mut()
         .insert("cookie", admin.parse().unwrap());
+    ws_req
+        .headers_mut()
+        .insert("origin", "null".parse().unwrap());
     ws_req
         .headers_mut()
         .insert("sec-websocket-protocol", "mock-ws".parse().unwrap());
@@ -581,14 +685,8 @@ async fn ticket_opens_plugin_session_and_authorizes_scoped_proxy() {
         )
         .await;
     assert_eq!(session_resp.status(), StatusCode::OK);
-    let set_cookie = session_resp.headers()[header::SET_COOKIE]
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
-    assert!(set_cookie.starts_with("molcajete_plugin_access="));
+    // The session sets no cookie: its token travels in the client's URL.
+    assert!(session_resp.headers().get(header::SET_COOKIE).is_none());
     let session: BTreeMap<String, Value> = serde_json::from_slice(
         &axum::body::to_bytes(session_resp.into_body(), 1 << 20)
             .await
@@ -598,10 +696,10 @@ async fn ticket_opens_plugin_session_and_authorizes_scoped_proxy() {
     let session_id = session["sessionId"].as_str().unwrap();
     let session_token = session["sessionToken"].as_str().unwrap();
 
-    // Scoped cookie authorizes `/plugins/mock/...` without gateway login.
-    let proxied = app
-        .get("/plugins/mock/client/index.html", Some(&set_cookie))
-        .await;
+    // The token opens `/plugins/mock/<token>/...` without a gateway login.
+    let iframe_url = session["iframeUrl"].as_str().unwrap();
+    assert!(iframe_url.starts_with(&format!("/plugins/mock/{session_token}/client/")));
+    let proxied = app.get(iframe_url, None).await;
     assert_eq!(proxied.status(), StatusCode::OK);
 
     // Heartbeat works with an empty body and updates session stats when metrics are given.
@@ -682,4 +780,221 @@ async fn ticket_opens_plugin_session_and_authorizes_scoped_proxy() {
         .body(Body::empty())
         .unwrap();
     assert_eq!(app.send(hb_after).await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn proxy_refuses_disguised_internal_paths() {
+    let (plugin_addr, _plugin_state) = start_mock_plugin(true).await;
+    let app = app_with(&plugin_toml(plugin_addr)).await;
+    let admin = app.login("admin", "admin-password").await;
+    app.call(
+        &admin,
+        Method::POST,
+        "/api/connections",
+        json!({
+            "id": "path-pc",
+            "name": "Path PC",
+            "protocol": "mockproto",
+            "parameters": { "hostname": "10.0.0.5" }
+        }),
+        StatusCode::CREATED,
+    )
+    .await;
+    let (_, prefix) = open_session(&app, &admin, "path-pc").await;
+
+    // A URL parser drops tabs and newlines and resolves encoded dot
+    // segments, so each of these would name `/internal/secret` upstream.
+    for path in [
+        "/%09internal/secret",
+        "/inter%0Anal/secret",
+        "/client/%252e%252e/internal/secret",
+        "/client/.%09./internal/secret",
+        "/%2569nternal/secret",
+    ] {
+        let path = &format!("{prefix}{path}");
+        let response = app.get(path, None).await;
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        assert_ne!(body.as_ref(), b"top-secret", "{path} reached /internal");
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+    }
+
+    // Characters that are data in a path segment stay data upstream.
+    assert_eq!(
+        app.get(&format!("{prefix}/client/index.html%3Fx"), None)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn ended_session_closes_its_proxied_websockets() {
+    let (plugin_addr, _plugin_state) = start_mock_plugin(true).await;
+    let app = app_with(&plugin_toml(plugin_addr)).await;
+    let gw_addr = app.serve().await;
+    let admin = app.login("admin", "admin-password").await;
+
+    app.call(
+        &admin,
+        Method::POST,
+        "/api/connections",
+        json!({
+            "id": "ws-pc",
+            "name": "WS PC",
+            "protocol": "mockproto",
+            "parameters": { "hostname": "10.0.0.9" }
+        }),
+        StatusCode::CREATED,
+    )
+    .await;
+    let (session_id, prefix) = open_session(&app, &admin, "ws-pc").await;
+    // A second session of the same user on the same plugin stays open.
+    let (_, other_prefix) = open_session(&app, &admin, "ws-pc").await;
+
+    let connect = async |prefix: &str| {
+        let ws_req = format!("ws://{gw_addr}{prefix}/ws")
+            .into_client_request()
+            .unwrap();
+        tokio_tungstenite::connect_async(ws_req).await.unwrap().0
+    };
+    let mut ws = connect(&prefix).await;
+    let mut other_ws = connect(&other_prefix).await;
+    ws.send(TungMessage::Text("hello".into())).await.unwrap();
+    assert_eq!(
+        ws.next().await.unwrap().unwrap(),
+        TungMessage::Text("echo:hello".into())
+    );
+
+    app.call(
+        &admin,
+        Method::DELETE,
+        &format!("/api/sessions/{session_id}"),
+        json!({}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+
+    let closed = tokio::time::timeout(Duration::from_secs(2), ws.next())
+        .await
+        .expect("the gateway kept the WebSocket of an ended session open");
+    assert!(
+        matches!(closed, Some(Ok(TungMessage::Close(_)))),
+        "{closed:?}"
+    );
+
+    other_ws
+        .send(TungMessage::Text("still".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        other_ws.next().await.unwrap().unwrap(),
+        TungMessage::Text("echo:still".into())
+    );
+}
+
+#[tokio::test]
+async fn offline_plugin_keeps_its_credentials_sealed() {
+    let (plugin_addr, plugin_state) = start_mock_plugin(true).await;
+    let app = app_with(&plugin_toml(plugin_addr)).await;
+    let admin = app.login("admin", "admin-password").await;
+
+    app.call(
+        &admin,
+        Method::POST,
+        "/api/connections",
+        json!({
+            "id": "off-pc",
+            "name": "Offline PC",
+            "protocol": "mockproto",
+            "parameters": { "hostname": "10.0.0.7", "pair-secret": "first-secret" }
+        }),
+        StatusCode::CREATED,
+    )
+    .await;
+
+    plugin_state.online.store(false, Ordering::SeqCst);
+    app.state.plugins.refresh_all().await;
+    let protocols = body_json(app.get("/api/protocols", Some(&admin)).await).await;
+    assert_eq!(protocols.as_array().unwrap().len(), 0);
+
+    // The manifest last fetched still says which parameters are credentials.
+    let updated = app
+        .call(
+            &admin,
+            Method::PUT,
+            "/api/connections/off-pc",
+            json!({
+                "id": "off-pc",
+                "name": "Offline PC",
+                "protocol": "mockproto",
+                "parameters": { "hostname": "10.0.0.7", "pair-secret": "second-secret" }
+            }),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(updated["pluginId"], "mock");
+    assert!(updated["parameters"].get("pair-secret").is_none());
+    assert!(
+        updated["storedSecrets"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("pair-secret"))
+    );
+    let fetched = body_json(app.get("/api/connections/off-pc", Some(&admin)).await).await;
+    assert!(!fetched.to_string().contains("second-secret"));
+    let secrets = app.state.db.connection_secrets("off-pc").await.unwrap();
+    assert_eq!(
+        secrets.get("pair-secret").map(String::as_str),
+        Some("second-secret")
+    );
+
+    // A session still needs the plugin itself.
+    app.call(
+        &admin,
+        Method::POST,
+        "/api/connections/off-pc/plugin-session",
+        json!({}),
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn plugin_connection_is_not_changed_before_its_manifest_is_known() {
+    let (plugin_addr, _plugin_state) = start_mock_plugin(false).await;
+    let app = app_with(&plugin_toml(plugin_addr)).await;
+    let admin = app.login("admin", "admin-password").await;
+
+    // A connection from before the restart; its plugin has not answered since.
+    let record: crate::db::ConnectionRecord = serde_json::from_value(json!({
+        "id": "old-pc",
+        "name": "Old PC",
+        "protocol": "mockproto",
+        "parameters": { "hostname": "10.0.0.6" }
+    }))
+    .unwrap();
+    app.state
+        .db
+        .create_connection_with_secrets(&record, &Default::default())
+        .await
+        .unwrap();
+
+    app.call(
+        &admin,
+        Method::PUT,
+        "/api/connections/old-pc",
+        json!({
+            "id": "old-pc",
+            "name": "Old PC",
+            "protocol": "mockproto",
+            "parameters": { "hostname": "10.0.0.6", "pair-secret": "would-be-plain" }
+        }),
+        StatusCode::SERVICE_UNAVAILABLE,
+    )
+    .await;
+    let fetched = body_json(app.get("/api/connections/old-pc", Some(&admin)).await).await;
+    assert!(!fetched.to_string().contains("would-be-plain"));
 }
