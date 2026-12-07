@@ -59,11 +59,11 @@ debug = "line-tables-only"
 # Temporary fork patch for GH-275 (`TileExecutor` for parallel RemoteFX Progressive decode).
 # Drop once an upstream IronRDP release carries it.
 [patch.crates-io]
-ironrdp-error = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "a251886ac52eaf2321797cf5cdb4465df3cc35cb" }
-ironrdp-core = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "a251886ac52eaf2321797cf5cdb4465df3cc35cb" }
-ironrdp-bulk = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "a251886ac52eaf2321797cf5cdb4465df3cc35cb" }
-ironrdp-pdu = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "a251886ac52eaf2321797cf5cdb4465df3cc35cb" }
-ironrdp-svc = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "a251886ac52eaf2321797cf5cdb4465df3cc35cb" }
-ironrdp-dvc = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "a251886ac52eaf2321797cf5cdb4465df3cc35cb" }
-ironrdp-graphics = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "a251886ac52eaf2321797cf5cdb4465df3cc35cb" }
-ironrdp-egfx = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "a251886ac52eaf2321797cf5cdb4465df3cc35cb" }
+ironrdp-error = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "048fc7a315886429d17776c43f78a0e23ea04a16" }
+ironrdp-core = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "048fc7a315886429d17776c43f78a0e23ea04a16" }
+ironrdp-bulk = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "048fc7a315886429d17776c43f78a0e23ea04a16" }
+ironrdp-pdu = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "048fc7a315886429d17776c43f78a0e23ea04a16" }
+ironrdp-svc = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "048fc7a315886429d17776c43f78a0e23ea04a16" }
+ironrdp-dvc = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "048fc7a315886429d17776c43f78a0e23ea04a16" }
+ironrdp-graphics = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "048fc7a315886429d17776c43f78a0e23ea04a16" }
+ironrdp-egfx = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "048fc7a315886429d17776c43f78a0e23ea04a16" }

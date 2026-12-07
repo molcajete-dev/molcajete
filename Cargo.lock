@@ -2271,7 +2271,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-bulk"
 version = "0.2.0"
-source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=a251886ac52eaf2321797cf5cdb4465df3cc35cb#a251886ac52eaf2321797cf5cdb4465df3cc35cb"
+source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=048fc7a315886429d17776c43f78a0e23ea04a16#048fc7a315886429d17776c43f78a0e23ea04a16"
 
 [[package]]
 name = "ironrdp-cliprdr"
@@ -2309,7 +2309,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-core"
 version = "0.3.1"
-source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=a251886ac52eaf2321797cf5cdb4465df3cc35cb#a251886ac52eaf2321797cf5cdb4465df3cc35cb"
+source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=048fc7a315886429d17776c43f78a0e23ea04a16#048fc7a315886429d17776c43f78a0e23ea04a16"
 dependencies = [
  "ironrdp-error",
 ]
@@ -2330,7 +2330,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-dvc"
 version = "0.10.0"
-source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=a251886ac52eaf2321797cf5cdb4465df3cc35cb#a251886ac52eaf2321797cf5cdb4465df3cc35cb"
+source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=048fc7a315886429d17776c43f78a0e23ea04a16#048fc7a315886429d17776c43f78a0e23ea04a16"
 dependencies = [
  "ironrdp-bulk",
  "ironrdp-core",
@@ -2342,7 +2342,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-egfx"
 version = "0.5.0"
-source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=a251886ac52eaf2321797cf5cdb4465df3cc35cb#a251886ac52eaf2321797cf5cdb4465df3cc35cb"
+source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=048fc7a315886429d17776c43f78a0e23ea04a16#048fc7a315886429d17776c43f78a0e23ea04a16"
 dependencies = [
  "bit_field",
  "bitflags 2.13.2",
@@ -2358,12 +2358,12 @@ dependencies = [
 [[package]]
 name = "ironrdp-error"
 version = "0.2.1"
-source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=a251886ac52eaf2321797cf5cdb4465df3cc35cb#a251886ac52eaf2321797cf5cdb4465df3cc35cb"
+source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=048fc7a315886429d17776c43f78a0e23ea04a16#048fc7a315886429d17776c43f78a0e23ea04a16"
 
 [[package]]
 name = "ironrdp-graphics"
 version = "0.11.0"
-source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=a251886ac52eaf2321797cf5cdb4465df3cc35cb#a251886ac52eaf2321797cf5cdb4465df3cc35cb"
+source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=048fc7a315886429d17776c43f78a0e23ea04a16#048fc7a315886429d17776c43f78a0e23ea04a16"
 dependencies = [
  "bit_field",
  "bitflags 2.13.2",
@@ -2380,7 +2380,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-pdu"
 version = "0.11.0"
-source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=a251886ac52eaf2321797cf5cdb4465df3cc35cb#a251886ac52eaf2321797cf5cdb4465df3cc35cb"
+source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=048fc7a315886429d17776c43f78a0e23ea04a16#048fc7a315886429d17776c43f78a0e23ea04a16"
 dependencies = [
  "bit_field",
  "bitflags 2.13.2",
@@ -2490,7 +2490,7 @@ dependencies = [
 [[package]]
 name = "ironrdp-svc"
 version = "0.10.0"
-source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=a251886ac52eaf2321797cf5cdb4465df3cc35cb#a251886ac52eaf2321797cf5cdb4465df3cc35cb"
+source = "git+https://github.com/molcajete-dev/IronRDP.git?rev=048fc7a315886429d17776c43f78a0e23ea04a16#048fc7a315886429d17776c43f78a0e23ea04a16"
 dependencies = [
  "bitflags 2.13.2",
  "ironrdp-core",
