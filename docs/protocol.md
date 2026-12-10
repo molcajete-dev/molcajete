@@ -28,7 +28,7 @@ molcajete speaks the standard Apache Guacamole protocol (`VERSION_1_0_0` through
 | **Refresh request** | `7.refresh;` (client → server) | Client, `molcajeted` | Ignored by stock `guacd` |
 | **Session resume** | `molcajete-resume` arg (before `molcajete-binary`); `ready,<id>,resumed`; `resume-timeout` | Gateway, `molcajeted` | Session ends when tunnel closes |
 | **RDP relay** | `select,rdp-relay` with `relay-username`/`relay-password` | Gateway, `molcajeted` | Stock `guacd` rejects with `UNSUPPORTED` |
-| **Display control & terminal hints** | `display-control`, `video-mode`, `link`, `selection`, `param.*` | Client, gateway, `molcajeted` | Ignored; menu changes take effect on next connect |
+| **Display control & terminal hints** | `display-control`, `video-mode`, `link`, `selection`, `text-cursor`, `param.*` | Client, gateway, `molcajeted` | Ignored; menu changes take effect on next connect |
 | **File transfer hints** | Extra `filesystem` flags, `get-error`, `size=` listing param, `max-file-size` | Client, `molcajeted` | Works without sizes, direction hints, or error codes |
 
 ## Binary record framing (`molcajete_protocol::binary`)
@@ -121,5 +121,6 @@ The gateway always strips `video/x-molcajete-egfx-h264-v1` during handshake when
   - `display-control,<0|1>;`: whether RDP Display Control is active.
   - `video-mode,<auto|full-screen|"">;`: current video mode (`""` when disabled). Client switches via `argv` stream `video-mode`.
   - `link,<url|"">;` and `selection,<0|1>;`: hovered hyperlink and selection state from `molcajeted`'s SSH terminal.
+  - `text-cursor,<visible 0|1>,<x>,<y>,<width>,<height>,<fg>,<bg>;`: the cell of the text cursor of `molcajeted`'s SSH terminal in display pixels, and the terminal's default colours as `rrggbb`. Sent when any of them changes (the cursor moved, the font size or the display changed) and to a client that attaches. `visible` is `0` while the history is scrolled far enough to move the cursor's row out of view; an application hiding the cursor does not clear it. `molcajete-client` puts its input sink there, so that the IME's own window opens next to the cursor, and draws over it what a local IME is composing (`.guac-preedit`) until the composition ends. That text exists on the page only: it is in no recording and no shared view.
   - `filesystem,<obj>,<name>,<download 0|1>,<upload 0|1>;`, `get-error,<obj>,<name>,<status>,<msg>;`, and `size=<bytes>` mimetype parameters in directory listings.
   - `param.dpi`, `param.resize-method`, `param.font-size` in `/websocket-tunnel` query strings allow per-browser overrides on connect.

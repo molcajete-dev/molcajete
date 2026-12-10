@@ -33,7 +33,7 @@ Workspace layout:
 
 ### 2.1 Worker architecture (`client.rs`, `molcajete-worker.js`)
 
-By default (`MolcajeteClient::new_offscreen`), WebSocket I/O, Guacamole parsing, image/video decoding, and WebGL2 rendering run inside a dedicated Web Worker drawing to a transferred `OffscreenCanvas`. Only input event capture (via a hidden `textarea.guac-input-sink`), CSS cursor/layout updates, Web Audio playback, and the React UI remain on the main thread. Browsers without `OffscreenCanvas` (or `?main`) run the exact same `MolcajeteClient::new` on the main thread via `scope.rs` abstractions.
+By default (`MolcajeteClient::new_offscreen`), WebSocket I/O, Guacamole parsing, image/video decoding, and WebGL2 rendering run inside a dedicated Web Worker drawing to a transferred `OffscreenCanvas`. Only input event capture (via a hidden `textarea.guac-input-sink`, which follows the text cursor of an SSH terminal, with `div.guac-preedit` showing there what a local IME is composing), CSS cursor/layout updates, Web Audio playback, and the React UI remain on the main thread. Browsers without `OffscreenCanvas` (or `?main`) run the exact same `MolcajeteClient::new` on the main thread via `scope.rs` abstractions.
 
 All callbacks borrow `Rc<RefCell<Inner>>` through `with_inner`, draining queued JS events only after releasing the borrow so re-entrant calls cannot panic. While connected, `Inner.keepalive` holds a strong self-reference so JS garbage collection never drops an active session.
 
