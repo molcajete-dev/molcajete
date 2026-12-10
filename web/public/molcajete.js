@@ -33,6 +33,13 @@ const supportsWorker = () =>
   typeof OffscreenCanvas.prototype.getContext === "function";
 
 /**
+ * Height of a line of text in a terminal cell, in units of its font size:
+ * what the composition shown is sized by, since the page has no copy of the
+ * terminal's font.
+ */
+const PREEDIT_LINE_HEIGHT = 1.2;
+
+/**
  * Remote pixels per CSS pixel of a display shown at `scale` CSS pixels per
  * remote pixel (the `layout` event's), as `cursor::density` of the client.
  */
@@ -262,6 +269,12 @@ export class MolcajeteSession {
   #remoteComposition = false;
   /** The local IME is composing in the input sink (worker mode). */
   #composing = false;
+  /** Shows what the local IME is composing, over a terminal's text cursor (worker mode). */
+  #preedit = null;
+  /** The worker's last `text-cursor` event: where the terminal's text cursor is. */
+  #textCursor = null;
+  /** CSS pixels per display pixel, from the worker's last `layout` event. */
+  #scale = 1;
   /** The input sink gives up focus only to end a composition (see `#finishComposition`). */
   #refocusing = false;
   /** Terminal copy, paste and link shortcuts are on (see `set_terminal_shortcuts`). */
@@ -324,9 +337,19 @@ export class MolcajeteSession {
       position: "absolute", left: "0", top: "0", width: "1px", height: "1px", opacity: "0",
       border: "0", padding: "0", resize: "none", overflow: "hidden", pointerEvents: "none",
     });
-    this.#container.append(canvas, sink);
+    // What the local IME is composing, drawn over the text cursor of a
+    // terminal: the sink itself stays invisible.
+    const preedit = document.createElement("div");
+    preedit.className = "guac-preedit";
+    preedit.setAttribute("aria-hidden", "true");
+    Object.assign(preedit.style, {
+      position: "absolute", display: "none", boxSizing: "border-box", whiteSpace: "pre",
+      fontFamily: "monospace", textDecoration: "underline", pointerEvents: "none",
+    });
+    this.#container.append(canvas, sink, preedit);
     this.#canvas = canvas;
     this.#sink = sink;
+    this.#preedit = preedit;
 
     const worker = new Worker(new URL("./molcajete-worker.js", import.meta.url), { type: "module" });
     this.#worker = worker;
@@ -381,6 +404,13 @@ export class MolcajeteSession {
         this.#cursorDensity = density;
         if (this.#cursor) this.#canvas.style.cursor = cssCursor(this.#cursor, density);
       }
+      this.#scale = detail.scale;
+      this.#placePreedit();
+      return;
+    }
+    if (type === "text-cursor") {
+      this.#textCursor = detail;
+      this.#placePreedit();
       return;
     }
     if (type === "cursor") {
@@ -396,6 +426,47 @@ export class MolcajeteSession {
     if (type === "state" && detail === "connected") this.focus();
     this.#track(type, detail);
     this.#handler?.(type, detail);
+  }
+
+  /**
+   * Moves the input sink and the composition shown to the terminal's text
+   * cursor, at the display's scale. The sink is there for the IME to put
+   * its own window (candidates) next to the cursor.
+   */
+  #placePreedit() {
+    const cursor = this.#textCursor?.visible ? this.#textCursor : null;
+    const sink = this.#sink.style;
+    if (cursor) {
+      const scale = this.#scale;
+      const box = {
+        left: `${cursor.x * scale}px`,
+        top: `${cursor.y * scale}px`,
+        height: `${cursor.height * scale}px`,
+        // A line of the terminal's font fills a cell.
+        fontSize: `${(cursor.height * scale) / PREEDIT_LINE_HEIGHT}px`,
+      };
+      Object.assign(sink, box);
+      Object.assign(this.#preedit.style, box, {
+        lineHeight: box.height,
+        minWidth: `${cursor.width * scale}px`,
+        color: cursor.foreground ?? "#fff",
+        background: cursor.background ?? "#000",
+      });
+    } else {
+      Object.assign(sink, { left: "0", top: "0", height: "1px", fontSize: "" });
+      // A cursor that left the view takes the composition shown with it.
+      this.#showComposition("");
+    }
+  }
+
+  /**
+   * Shows what the local IME is composing at the text cursor of a terminal.
+   * Other displays have no text cursor the client knows of, and show nothing.
+   */
+  #showComposition(text) {
+    const shown = Boolean(text) && this.#textCursor?.visible === true;
+    this.#preedit.textContent = shown ? text : "";
+    this.#preedit.style.display = shown ? "block" : "none";
   }
 
   /** Keeps what the terminal shortcuts need from the client's events. */
@@ -701,8 +772,10 @@ export class MolcajeteSession {
       this.#post("key_up", e.key, e.code, e.location, e.getModifierState("CapsLock"), modifierFlags(e));
     });
     this.#listen(sink, "compositionstart", () => (this.#composing = true));
+    this.#listen(sink, "compositionupdate", (e) => this.#showComposition(e.data));
     this.#listen(sink, "compositionend", (e) => {
       this.#composing = false;
+      this.#showComposition("");
       if (e.data && !this.#remoteComposition) this.#post("type_text", e.data);
       sink.value = "";
     });
@@ -712,6 +785,8 @@ export class MolcajeteSession {
       if (e.inputType !== "insertCompositionText") sink.value = "";
     });
     this.#listen(sink, "blur", () => {
+      // Browsers end a composition when its field loses focus.
+      this.#showComposition("");
       if (!this.#refocusing) this.#post("release_keys");
     });
     // The page can be hidden while the sink keeps its focus.
@@ -828,6 +903,7 @@ export class MolcajeteSession {
       // This drops a composition without a `compositionend`.
       this.#sink.value = "";
       this.#composing = false;
+      this.#showComposition("");
     }
     this.call("set_remote_composition", enabled, isMac());
   }
@@ -988,6 +1064,7 @@ export class MolcajeteSession {
     this.#worker?.terminate();
     this.#canvas?.remove();
     this.#sink?.remove();
+    this.#preedit?.remove();
     this.#client?.free();
     this.#client = null;
   }

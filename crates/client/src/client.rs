@@ -197,13 +197,39 @@ struct Counters {
     images: crate::image::Formats,
 }
 
+/// Height of a line of text in a terminal cell, in units of its font size:
+/// what the composition shown is sized by, since the page has no copy of
+/// the terminal's font.
+const PREEDIT_LINE_HEIGHT: f64 = 1.2;
+
 /// DOM parts owned by a main-thread client.
 struct Dom {
     container: HtmlElement,
     canvas: HtmlCanvasElement,
     sink: HtmlTextAreaElement,
+    /// Shows what the local IME is composing, over the terminal's text
+    /// cursor (see [`Inner::place_preedit`]).
+    preedit: HtmlElement,
     listeners: Vec<Listener>,
     resize_observer: Option<(ResizeObserver, ResizeCallback)>,
+}
+
+/// Where a terminal's text cursor is (`text-cursor`), in display pixels.
+#[derive(Clone, Debug, PartialEq)]
+struct TextCursor {
+    visible: bool,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    /// The terminal's default colours as CSS colours, when it named them.
+    foreground: Option<String>,
+    background: Option<String>,
+}
+
+/// `rrggbb` as a CSS colour; nothing else gets into a style.
+fn css_color(hex: &str) -> Option<String> {
+    (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| format!("#{hex}"))
 }
 
 /// The remote pointer's image (un-premultiplied RGBA, top row first).
@@ -243,6 +269,8 @@ pub struct Inner {
     /// What the local IME is composing in the input sink, as of its last
     /// `compositionupdate`, until the composition ends.
     composition: Option<String>,
+    /// Where the terminal's text cursor is, once the server said so.
+    text_cursor: Option<TextCursor>,
     /// Modifiers held from the page (see [`Inner::hold_modifier`]).
     held: HeldModifiers,
     wheel: WheelAccumulator,
@@ -457,8 +485,27 @@ impl Inner {
             s.set_property(k, v)?;
         }
 
+        // What the local IME is composing, drawn over the text cursor of a
+        // terminal: the sink itself stays invisible.
+        let preedit: HtmlElement = document.create_element("div")?.dyn_into()?;
+        preedit.set_class_name("guac-preedit");
+        preedit.set_attribute("aria-hidden", "true")?;
+        let s = preedit.style();
+        for (k, v) in [
+            ("position", "absolute"),
+            ("display", "none"),
+            ("box-sizing", "border-box"),
+            ("white-space", "pre"),
+            ("font-family", "monospace"),
+            ("text-decoration", "underline"),
+            ("pointer-events", "none"),
+        ] {
+            s.set_property(k, v)?;
+        }
+
         container.append_child(&canvas)?;
         container.append_child(&sink)?;
+        container.append_child(&preedit)?;
 
         let renderer = Renderer::new(CanvasTarget::Element(canvas.clone()))
             .map_err(|e| JsValue::from_str(&e.0))?;
@@ -466,6 +513,7 @@ impl Inner {
             container,
             canvas,
             sink,
+            preedit,
             listeners: Vec::new(),
             resize_observer: None,
         };
@@ -513,6 +561,7 @@ impl Inner {
                 uploads: Vec::new(),
                 keyboard: Keyboard::default(),
                 composition: None,
+                text_cursor: None,
                 held: HeldModifiers::default(),
                 wheel: WheelAccumulator::default(),
                 mouse: (0, 0, MouseButtons::default()),
@@ -688,7 +737,7 @@ impl Inner {
         self.listen::<InputEvent>(&sink, "input", true, Inner::on_input)?;
         self.listen::<Event>(&sink, "blur", true, |inner, _| {
             // Browsers end a composition when its field loses focus.
-            inner.composition = None;
+            inner.set_composition(None);
             inner.release_keys();
         })?;
         // The page can be hidden while the sink keeps its focus.
@@ -804,6 +853,8 @@ impl Inner {
         self.parser = Some(Parser::new());
         self.last_sync_ack = None;
         self.counters = Counters::default();
+        // The next display may be no terminal.
+        self.set_text_cursor(None);
         self.set_state(State::Connecting);
 
         let weak_open = self.self_ref.clone();
@@ -1397,6 +1448,23 @@ impl Inner {
             S::Msg { id } => self.emit("msg", JsValue::from(id)),
             S::Link { url } => self.emit("link", url.map_or(JsValue::NULL, JsValue::from_str)),
             S::Selection { active } => self.emit("selection", JsValue::from_bool(active)),
+            S::TextCursor {
+                visible,
+                x,
+                y,
+                width,
+                height,
+                foreground,
+                background,
+            } => self.set_text_cursor(Some(TextCursor {
+                visible,
+                x,
+                y,
+                width,
+                height,
+                foreground: css_color(foreground),
+                background: css_color(background),
+            })),
             // A recording ends where the session did; the player stays.
             S::Error { .. } | S::Disconnect if self.replaying => {}
             S::Error { message, status } => {
@@ -2198,7 +2266,7 @@ impl Inner {
             // This drops a composition without a `compositionend`.
             dom.sink.set_value("");
         }
-        self.composition = None;
+        self.set_composition(None);
     }
 
     /// Types text (e.g. a finished IME composition) on the remote side.
@@ -2219,11 +2287,109 @@ impl Inner {
     }
 
     fn on_composition_update(&mut self, event: CompositionEvent) {
-        self.composition = Some(event.data().unwrap_or_default());
+        self.set_composition(Some(event.data().unwrap_or_default()));
+    }
+
+    /// Keeps what the local IME is composing and shows it at the text
+    /// cursor of a terminal. Other displays have no text cursor the client
+    /// knows of, and show nothing.
+    fn set_composition(&mut self, text: Option<String>) {
+        self.composition = text;
+        let Some(dom) = &self.dom else {
+            return;
+        };
+        let text = self.composition.as_deref().unwrap_or_default();
+        let shown = !text.is_empty() && self.text_cursor.as_ref().is_some_and(|c| c.visible);
+        dom.preedit
+            .set_text_content(Some(if shown { text } else { "" }));
+        let _ = dom
+            .preedit
+            .style()
+            .set_property("display", if shown { "block" } else { "none" });
+    }
+
+    /// Moves the input sink and the composition shown to the terminal's
+    /// text cursor, at the display's scale. The sink is there for the IME
+    /// to put its own window (candidates) next to the cursor.
+    fn place_preedit(&mut self) {
+        let Some(dom) = &self.dom else {
+            return;
+        };
+        let scale = self.display.scale();
+        let sink = dom.sink.style();
+        match self.text_cursor.as_ref().filter(|c| c.visible) {
+            Some(cursor) => {
+                let (left, top) = (cursor.x as f64 * scale, cursor.y as f64 * scale);
+                let (width, height) = (cursor.width as f64 * scale, cursor.height as f64 * scale);
+                // A line of the terminal's font fills a cell.
+                let font_size = format!("{}px", height / PREEDIT_LINE_HEIGHT);
+                for (k, v) in [
+                    ("left", format!("{left}px")),
+                    ("top", format!("{top}px")),
+                    ("height", format!("{height}px")),
+                    ("font-size", font_size.clone()),
+                ] {
+                    let _ = sink.set_property(k, &v);
+                }
+                let preedit = dom.preedit.style();
+                for (k, v) in [
+                    ("left", format!("{left}px")),
+                    ("top", format!("{top}px")),
+                    ("height", format!("{height}px")),
+                    ("line-height", format!("{height}px")),
+                    ("min-width", format!("{width}px")),
+                    ("font-size", font_size),
+                    (
+                        "color",
+                        cursor.foreground.clone().unwrap_or_else(|| "#fff".into()),
+                    ),
+                    (
+                        "background",
+                        cursor.background.clone().unwrap_or_else(|| "#000".into()),
+                    ),
+                ] {
+                    let _ = preedit.set_property(k, &v);
+                }
+            }
+            None => {
+                for (k, v) in [("left", "0"), ("top", "0"), ("height", "1px")] {
+                    let _ = sink.set_property(k, v);
+                }
+                let _ = sink.remove_property("font-size");
+            }
+        }
+        // A cursor that left the view takes the composition shown with it.
+        let composition = self.composition.take();
+        self.set_composition(composition);
+    }
+
+    fn set_text_cursor(&mut self, cursor: Option<TextCursor>) {
+        if self.text_cursor == cursor {
+            return;
+        }
+        self.text_cursor = cursor;
+        match &self.dom {
+            Some(_) => self.place_preedit(),
+            None => {
+                let detail = self.text_cursor.as_ref().map_or(JsValue::NULL, |c| {
+                    let color = |c: &Option<String>| c.as_deref().map_or(JsValue::NULL, Into::into);
+                    object(&[
+                        ("visible", JsValue::from_bool(c.visible)),
+                        ("x", JsValue::from(c.x)),
+                        ("y", JsValue::from(c.y)),
+                        ("width", JsValue::from(c.width)),
+                        ("height", JsValue::from(c.height)),
+                        ("foreground", color(&c.foreground)),
+                        ("background", color(&c.background)),
+                    ])
+                });
+                self.emit("text-cursor", detail);
+            }
+        }
     }
 
     fn on_composition_end(&mut self, event: CompositionEvent) {
-        self.composition = None;
+        self.set_composition(None);
         if let Some(text) = event.data().filter(|t| !t.is_empty()) {
             self.type_text(&text);
         }
@@ -2258,6 +2424,7 @@ impl Inner {
         let Some(text) = self.composition.take() else {
             return;
         };
+        self.set_composition(None);
         if let Some(dom) = &self.dom {
             let _ = dom.sink.blur();
             let _ = dom.sink.focus();
@@ -2349,6 +2516,7 @@ impl Inner {
                 if cursor::density(scale) != self.cursor_density {
                     self.apply_cursor();
                 }
+                self.place_preedit();
             }
             None => self.emit(
                 "layout",
@@ -2843,6 +3011,7 @@ impl Drop for Inner {
             dom.listeners.clear();
             dom.canvas.remove();
             dom.sink.remove();
+            dom.preedit.remove();
         }
     }
 }
