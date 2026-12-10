@@ -9,6 +9,36 @@
 
 use molcajete_protocol::zimage;
 
+/// Upper bound on retained scratch capacity per buffer so an unusual
+/// oversized non-split rectangle does not pin memory indefinitely.
+const MAX_RETAINED_BYTES: usize = 8 * 1024 * 1024;
+
+pub(super) fn shrink_if_oversized(buf: &mut Vec<u8>) {
+    if buf.capacity() > MAX_RETAINED_BYTES {
+        buf.clear();
+        buf.shrink_to(MAX_RETAINED_BYTES);
+    }
+}
+
+/// Scratch buffers reused across rectangles on a single encoding thread.
+#[derive(Default)]
+pub(crate) struct EncodeScratch {
+    pub(super) palette: Vec<u8>,
+    pub(super) indices: Vec<u8>,
+    pub(super) packed: Vec<u8>,
+    pub(super) rgb: Vec<u8>,
+    pub(super) out: Vec<u8>,
+}
+
+impl EncodeScratch {
+    pub(crate) fn shrink_if_oversized(&mut self) {
+        shrink_if_oversized(&mut self.indices);
+        shrink_if_oversized(&mut self.packed);
+        shrink_if_oversized(&mut self.rgb);
+        shrink_if_oversized(&mut self.out);
+    }
+}
+
 /// DEFLATE setting of display updates. On text, level 4 is 4 to 5 times
 /// faster than zlib's default (6) for 5% more bytes; level 1 saves another
 /// third of the time for 17% more bytes, and fdeflate is 2.5 to 3 times larger
@@ -31,19 +61,28 @@ pub fn solid_color(region: &Region) -> Option<[u8; 4]> {
         .then(|| [first[0], first[1], first[2], first[3]])
 }
 
-/// Builds a palette (RGB triplets) and the index image, or `None` when the
-/// region has more than 256 colours.
-pub(super) fn palettize(region: &Region) -> Option<(Vec<u8>, Vec<u8>)> {
+/// Builds a palette (RGB triplets) and the index image into `palette` and
+/// `indices`, returning `false` when the region has more than 256 colours.
+pub(super) fn palettize_into(
+    region: &Region,
+    palette: &mut Vec<u8>,
+    indices: &mut Vec<u8>,
+) -> bool {
     // Open-addressed table of the colours seen so far. Anti-aliased text
     // changes colour at nearly every pixel, so the lookup has to be cheap.
     const SLOTS: usize = 1024;
     const EMPTY: u32 = u32::MAX;
     let mut keys = [EMPTY; SLOTS];
     let mut values = [0u8; SLOTS];
-    let mut palette = Vec::with_capacity(256 * 3);
-    let mut indices = Vec::with_capacity((region.width * region.height) as usize);
+    palette.clear();
+    palette.reserve(256 * 3);
+    let n = region.width as usize * region.height as usize;
+    if indices.len() < n {
+        indices.resize(n, 0);
+    }
+    let out = &mut indices[..n];
     let mut last = (EMPTY, 0u8);
-    for p in region.rgba.as_chunks::<4>().0 {
+    for (dst, p) in out.iter_mut().zip(region.rgba.as_chunks::<4>().0) {
         let key = u32::from_le_bytes([p[0], p[1], p[2], 0]);
         // Runs of identical pixels are common; skip the lookup for them.
         if key != last.0 {
@@ -54,7 +93,7 @@ pub(super) fn palettize(region: &Region) -> Option<(Vec<u8>, Vec<u8>)> {
             if keys[slot] == EMPTY {
                 let colors = palette.len() / 3;
                 if colors == 256 {
-                    return None;
+                    return false;
                 }
                 keys[slot] = key;
                 values[slot] = colors as u8;
@@ -62,27 +101,45 @@ pub(super) fn palettize(region: &Region) -> Option<(Vec<u8>, Vec<u8>)> {
             }
             last = (key, values[slot]);
         }
-        indices.push(last.1);
+        *dst = last.1;
     }
-    Some((palette, indices))
+    indices.truncate(n);
+    true
 }
 
-fn pack_indices(indices: &[u8], width: u32, height: u32, bits: u8) -> Vec<u8> {
+/// Builds a palette (RGB triplets) and the index image, or `None` when the
+/// region has more than 256 colours.
+#[cfg(test)]
+pub(super) fn palettize(region: &Region) -> Option<(Vec<u8>, Vec<u8>)> {
+    let mut palette = Vec::new();
+    let mut indices = Vec::new();
+    palettize_into(region, &mut palette, &mut indices).then_some((palette, indices))
+}
+
+fn pack_indices_into<'a>(
+    indices: &'a [u8],
+    width: u32,
+    height: u32,
+    bits: u8,
+    packed: &'a mut Vec<u8>,
+) -> &'a [u8] {
     if bits == 8 {
-        return indices.to_vec();
+        return indices;
     }
     let per_byte = (8 / bits) as usize;
     let row_bytes = (width as usize).div_ceil(per_byte);
-    let mut out = vec![0u8; row_bytes * height as usize];
+    let total = row_bytes * height as usize;
+    packed.clear();
+    packed.resize(total, 0);
     for y in 0..height as usize {
         let row = &indices[y * width as usize..(y + 1) * width as usize];
-        let dst = &mut out[y * row_bytes..(y + 1) * row_bytes];
+        let dst = &mut packed[y * row_bytes..(y + 1) * row_bytes];
         for (x, &i) in row.iter().enumerate() {
             let shift = 8 - bits as usize * (x % per_byte + 1);
             dst[x / per_byte] |= i << shift;
         }
     }
-    out
+    &packed[..total]
 }
 
 /// Lossless PNG encoding. Opaque regions with at most 256 colours become
@@ -97,18 +154,30 @@ pub fn encode_png_with(
     region: &Region,
     compression: png::DeflateCompression,
 ) -> Result<Vec<u8>, png::EncodingError> {
+    let mut scratch = EncodeScratch::default();
     if !super::is_opaque(region.rgba) {
-        return encode_png_rgba_with(region, compression);
+        return encode_png_rgba_with(region, compression, &mut scratch.out);
     }
-    if let Some((palette, indices)) = palettize(region) {
-        encode_png_indexed_with(region.width, region.height, &palette, &indices, compression)
+    if palettize_into(region, &mut scratch.palette, &mut scratch.indices) {
+        encode_png_indexed_with(
+            region.width,
+            region.height,
+            &scratch.palette,
+            &scratch.indices,
+            compression,
+            &mut scratch.packed,
+            &mut scratch.out,
+        )
     } else {
-        encode_png_rgb_with(region, compression)
+        encode_png_rgb_with(region, compression, &mut scratch.rgb, &mut scratch.out)
     }
 }
 
-pub(super) fn encode_png_rgba(region: &Region) -> Result<Vec<u8>, png::EncodingError> {
-    encode_png_rgba_with(region, PNG_COMPRESSION)
+pub(super) fn encode_png_rgba(
+    region: &Region,
+    out: &mut Vec<u8>,
+) -> Result<Vec<u8>, png::EncodingError> {
+    encode_png_rgba_with(region, PNG_COMPRESSION, out)
 }
 
 pub(super) fn encode_png_indexed(
@@ -116,12 +185,26 @@ pub(super) fn encode_png_indexed(
     height: u32,
     palette: &[u8],
     indices: &[u8],
+    packed: &mut Vec<u8>,
+    out: &mut Vec<u8>,
 ) -> Result<Vec<u8>, png::EncodingError> {
-    encode_png_indexed_with(width, height, palette, indices, PNG_COMPRESSION)
+    encode_png_indexed_with(
+        width,
+        height,
+        palette,
+        indices,
+        PNG_COMPRESSION,
+        packed,
+        out,
+    )
 }
 
-pub(super) fn encode_png_rgb(region: &Region) -> Result<Vec<u8>, png::EncodingError> {
-    encode_png_rgb_with(region, PNG_COMPRESSION)
+pub(super) fn encode_png_rgb(
+    region: &Region,
+    rgb: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) -> Result<Vec<u8>, png::EncodingError> {
+    encode_png_rgb_with(region, PNG_COMPRESSION, rgb, out)
 }
 
 fn png_encoder<'a>(
@@ -138,16 +221,17 @@ fn png_encoder<'a>(
 fn encode_png_rgba_with(
     region: &Region,
     compression: png::DeflateCompression,
+    out: &mut Vec<u8>,
 ) -> Result<Vec<u8>, png::EncodingError> {
-    let mut out = Vec::with_capacity(region.rgba.len() / 4);
-    let mut encoder = png_encoder(&mut out, region.width, region.height, compression);
+    out.clear();
+    let mut encoder = png_encoder(out, region.width, region.height, compression);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_filter(png::Filter::Adaptive);
     let mut writer = encoder.write_header()?;
     writer.write_image_data(region.rgba)?;
     writer.finish()?;
-    Ok(out)
+    Ok(out.to_vec())
 }
 
 fn encode_png_indexed_with(
@@ -156,6 +240,8 @@ fn encode_png_indexed_with(
     palette: &[u8],
     indices: &[u8],
     compression: png::DeflateCompression,
+    packed: &mut Vec<u8>,
+    out: &mut Vec<u8>,
 ) -> Result<Vec<u8>, png::EncodingError> {
     let colors = palette.len() / 3;
     let bits: u8 = match colors {
@@ -164,8 +250,8 @@ fn encode_png_indexed_with(
         5..=16 => 4,
         _ => 8,
     };
-    let mut out = Vec::with_capacity((width as usize * height as usize) / 2);
-    let mut encoder = png_encoder(&mut out, width, height, compression);
+    out.clear();
+    let mut encoder = png_encoder(out, width, height, compression);
     encoder.set_color(png::ColorType::Indexed);
     encoder.set_depth(match bits {
         1 => png::BitDepth::One,
@@ -177,32 +263,46 @@ fn encode_png_indexed_with(
     // Filtering rarely helps palette data and costs time.
     encoder.set_filter(png::Filter::NoFilter);
     let mut writer = encoder.write_header()?;
-    writer.write_image_data(&pack_indices(indices, width, height, bits))?;
+    let data = pack_indices_into(indices, width, height, bits, packed);
+    writer.write_image_data(data)?;
     writer.finish()?;
-    Ok(out)
+    Ok(out.to_vec())
 }
 
 fn encode_png_rgb_with(
     region: &Region,
     compression: png::DeflateCompression,
+    rgb: &mut Vec<u8>,
+    out: &mut Vec<u8>,
 ) -> Result<Vec<u8>, png::EncodingError> {
-    let mut out = Vec::with_capacity(region.rgba.len() / 4);
-    let mut encoder = png_encoder(&mut out, region.width, region.height, compression);
+    out.clear();
+    let mut encoder = png_encoder(out, region.width, region.height, compression);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_filter(png::Filter::Adaptive);
     let mut writer = encoder.write_header()?;
-    writer.write_image_data(&rgb_of(region))?;
+    let data = rgb_of_into(region, rgb);
+    writer.write_image_data(data)?;
     writer.finish()?;
-    Ok(out)
+    Ok(out.to_vec())
 }
 
-fn rgb_of(region: &Region) -> Vec<u8> {
-    region
+fn rgb_of_into<'a>(region: &Region, rgb: &'a mut Vec<u8>) -> &'a [u8] {
+    let n = region.width as usize * region.height as usize * 3;
+    if rgb.len() < n {
+        rgb.resize(n, 0);
+    }
+    let out = &mut rgb[..n];
+    for (src, dst) in region
         .rgba
-        .chunks_exact(4)
-        .flat_map(|p| [p[0], p[1], p[2]])
-        .collect()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(out.as_chunks_mut::<3>().0)
+    {
+        *dst = [src[0], src[1], src[2]];
+    }
+    out
 }
 
 /// Zstandard level of zstd images. On recorded sessions level 3 takes 4 to
@@ -238,12 +338,14 @@ pub(super) fn is_flat(region: &Region) -> bool {
 /// one, so that the compression context is reused for every image.
 pub struct ZstdEncoder {
     context: zstd::bulk::Compressor<'static>,
+    scratch: EncodeScratch,
 }
 
 impl ZstdEncoder {
     pub fn new() -> std::io::Result<Self> {
         Ok(Self {
             context: zstd::bulk::Compressor::new(ZSTD_LEVEL)?,
+            scratch: EncodeScratch::default(),
         })
     }
 
@@ -255,13 +357,29 @@ impl ZstdEncoder {
         if !zimage::fits(region.width, region.height) {
             return None;
         }
-        if let Some((palette, indices)) = palettize(region) {
-            self.encode_indexed(region.width, region.height, &palette, &indices)
-        } else if is_flat(region) {
-            self.encode_rgb(region)
-        } else {
-            None
-        }
+        let encoded =
+            if palettize_into(region, &mut self.scratch.palette, &mut self.scratch.indices) {
+                encode_indexed_with_compressor(
+                    &mut self.context,
+                    region.width,
+                    region.height,
+                    &self.scratch.palette,
+                    &self.scratch.indices,
+                    &mut self.scratch.packed,
+                    &mut self.scratch.out,
+                )
+            } else if is_flat(region) {
+                encode_rgb_with_compressor(
+                    &mut self.context,
+                    region,
+                    &mut self.scratch.rgb,
+                    &mut self.scratch.out,
+                )
+            } else {
+                None
+            };
+        self.scratch.shrink_if_oversized();
+        encoded
     }
 
     /// Encodes an opaque RGBA region as a `zimage` frame (indexed when at most
@@ -270,65 +388,132 @@ impl ZstdEncoder {
         if !zimage::fits(region.width, region.height) {
             return None;
         }
-        if let Some((palette, indices)) = palettize(region) {
-            self.encode_indexed(region.width, region.height, &palette, &indices)
-        } else {
-            self.encode_rgb(region)
-        }
+        let encoded =
+            if palettize_into(region, &mut self.scratch.palette, &mut self.scratch.indices) {
+                encode_indexed_with_compressor(
+                    &mut self.context,
+                    region.width,
+                    region.height,
+                    &self.scratch.palette,
+                    &self.scratch.indices,
+                    &mut self.scratch.packed,
+                    &mut self.scratch.out,
+                )
+            } else {
+                encode_rgb_with_compressor(
+                    &mut self.context,
+                    region,
+                    &mut self.scratch.rgb,
+                    &mut self.scratch.out,
+                )
+            };
+        self.scratch.shrink_if_oversized();
+        encoded
     }
 
-    pub(super) fn encode_indexed(
+    pub(super) fn encode_indexed_with(
         &mut self,
         width: u32,
         height: u32,
         palette: &[u8],
         indices: &[u8],
+        packed: &mut Vec<u8>,
+        out: &mut Vec<u8>,
     ) -> Option<Vec<u8>> {
-        if !zimage::fits(width, height) {
-            return None;
-        }
-        let bits = zimage::index_bits(palette.len() / 3);
-        let raw = pack_indices(indices, width, height, bits);
-        let mut out = Vec::with_capacity(raw.len() / 4 + palette.len() + 64);
-        zimage::write_header(&mut out, width, height, Some(palette));
-        self.compress_frame(&mut out, &raw)?;
-        Some(out)
+        encode_indexed_with_compressor(
+            &mut self.context,
+            width,
+            height,
+            palette,
+            indices,
+            packed,
+            out,
+        )
     }
 
-    pub(super) fn encode_rgb(&mut self, region: &Region) -> Option<Vec<u8>> {
-        if !zimage::fits(region.width, region.height) {
-            return None;
-        }
-        let raw = rgb_of(region);
-        let mut out = Vec::with_capacity(region.rgba.len() / 16 + 64);
-        zimage::write_header(&mut out, region.width, region.height, None);
-        self.compress_frame(&mut out, &raw)?;
-        Some(out)
-    }
-
-    fn compress_frame(&mut self, out: &mut Vec<u8>, raw: &[u8]) -> Option<()> {
-        let header = out.len();
-        out.resize(header + zstd::zstd_safe::compress_bound(raw.len()), 0);
-        let written = self
-            .context
-            .compress_to_buffer(raw, &mut out[header..])
-            .ok()?;
-        out.truncate(header + written);
-        Some(())
+    pub(super) fn encode_rgb_with(
+        &mut self,
+        region: &Region,
+        rgb: &mut Vec<u8>,
+        out: &mut Vec<u8>,
+    ) -> Option<Vec<u8>> {
+        encode_rgb_with_compressor(&mut self.context, region, rgb, out)
     }
 }
 
+fn encode_indexed_with_compressor(
+    context: &mut zstd::bulk::Compressor<'static>,
+    width: u32,
+    height: u32,
+    palette: &[u8],
+    indices: &[u8],
+    packed: &mut Vec<u8>,
+    zstd_buf: &mut Vec<u8>,
+) -> Option<Vec<u8>> {
+    if !zimage::fits(width, height) {
+        return None;
+    }
+    let bits = zimage::index_bits(palette.len() / 3);
+    let raw = pack_indices_into(indices, width, height, bits, packed);
+    compress_with_scratch(context, zstd_buf, width, height, Some(palette), raw)
+}
+
+fn encode_rgb_with_compressor(
+    context: &mut zstd::bulk::Compressor<'static>,
+    region: &Region,
+    rgb: &mut Vec<u8>,
+    zstd_buf: &mut Vec<u8>,
+) -> Option<Vec<u8>> {
+    if !zimage::fits(region.width, region.height) {
+        return None;
+    }
+    let raw = rgb_of_into(region, rgb);
+    compress_with_scratch(context, zstd_buf, region.width, region.height, None, raw)
+}
+
+fn compress_with_scratch(
+    context: &mut zstd::bulk::Compressor<'static>,
+    zstd_buf: &mut Vec<u8>,
+    width: u32,
+    height: u32,
+    palette: Option<&[u8]>,
+    raw: &[u8],
+) -> Option<Vec<u8>> {
+    let bound = zstd::zstd_safe::compress_bound(raw.len());
+    if zstd_buf.len() < bound {
+        zstd_buf.resize(bound, 0);
+    }
+    let written = context
+        .compress_to_buffer(raw, &mut zstd_buf[..bound])
+        .ok()?;
+    let header_cap = 16 + palette.map_or(0, <[u8]>::len);
+    let mut out = Vec::with_capacity(header_cap + written);
+    zimage::write_header(&mut out, width, height, palette);
+    out.extend_from_slice(&zstd_buf[..written]);
+    Some(out)
+}
+
 /// Lossy JPEG encoding (opaque regions only).
+#[cfg(test)]
 pub fn encode_jpeg(region: &Region, quality: u8) -> Result<Vec<u8>, jpeg_encoder::EncodingError> {
-    let mut out = Vec::with_capacity(region.rgba.len() / 8);
-    let encoder = jpeg_encoder::Encoder::new(&mut out, quality);
+    let mut out = Vec::new();
+    encode_jpeg_into(region, quality, &mut out)
+}
+
+pub(super) fn encode_jpeg_into(
+    region: &Region,
+    quality: u8,
+    out: &mut Vec<u8>,
+) -> Result<Vec<u8>, jpeg_encoder::EncodingError> {
+    out.clear();
+    let encoder = jpeg_encoder::Encoder::new(&mut *out, quality);
     encoder.encode(
         region.rgba,
         region.width as u16,
         region.height as u16,
         jpeg_encoder::ColorType::Rgba,
     )?;
-    Ok(out)
+    Ok(out.to_vec())
 }
 
 /// Rough measure of how "photographic" a region is: the number of distinct
@@ -553,5 +738,82 @@ mod tests {
         )
         .unwrap();
         assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
+    }
+
+    #[test]
+    fn palettize_and_rgb_of_reuse_buffers() {
+        let mut palette = Vec::new();
+        let mut indices = Vec::new();
+        let first = runs(320, 240, 32, 4);
+        assert!(palettize_into(
+            &region(320, 240, &first),
+            &mut palette,
+            &mut indices
+        ));
+        let p_ptr = palette.as_ptr();
+        let i_ptr = indices.as_ptr();
+        let i_cap = indices.capacity();
+        let second = runs(160, 120, 16, 2);
+        assert!(palettize_into(
+            &region(160, 120, &second),
+            &mut palette,
+            &mut indices
+        ));
+        assert_eq!(palette.as_ptr(), p_ptr);
+        assert_eq!(indices.as_ptr(), i_ptr);
+        assert_eq!(indices.capacity(), i_cap);
+        assert_eq!(indices.len(), 160 * 120);
+
+        let mut rgb = Vec::new();
+        let r1 = runs(128, 64, 1 << 24, 1);
+        let slice1_ptr = rgb_of_into(&region(128, 64, &r1), &mut rgb).as_ptr();
+        let rgb_cap = rgb.capacity();
+        let r2 = runs(64, 32, 1 << 24, 1);
+        let slice2 = rgb_of_into(&region(64, 32, &r2), &mut rgb);
+        assert_eq!(slice2.as_ptr(), slice1_ptr);
+        assert_eq!(slice2, rgb_of(&r2));
+        assert_eq!(rgb.capacity(), rgb_cap);
+
+        let mut packed = Vec::new();
+        let indices: Vec<u8> = (0..64 * 32).map(|i| (i % 200) as u8).collect();
+        let out8 = pack_indices_into(&indices, 64, 32, 8, &mut packed);
+        assert_eq!(out8.as_ptr(), indices.as_ptr());
+        assert_eq!(packed.capacity(), 0);
+
+        let indices4: Vec<u8> = (0..64 * 32).map(|i| (i % 16) as u8).collect();
+        let out4_ptr = pack_indices_into(&indices4, 64, 32, 4, &mut packed).as_ptr();
+        let cap = packed.capacity();
+        let indices1 = vec![1u8; 32 * 16];
+        let out1 = pack_indices_into(&indices1, 32, 16, 1, &mut packed);
+        assert_eq!(out1.as_ptr(), out4_ptr);
+        assert_eq!(out1.len(), (32 / 8) * 16);
+        assert_eq!(packed.capacity(), cap);
+    }
+
+    #[test]
+    fn zstd_opaque_reuses_scratch_and_returns_tight_vec() {
+        let mut encoder = ZstdEncoder::new().unwrap();
+        let rgba1 = runs(640, 480, 1 << 24, 8);
+        let out1 = encoder
+            .encode_opaque_rgba(&region(640, 480, &rgba1))
+            .unwrap();
+        assert!(
+            out1.capacity() <= out1.len() + 64,
+            "returned capacity {} should match compressed len {}",
+            out1.capacity(),
+            out1.len()
+        );
+        let scratch_ptr = encoder.scratch.out.as_ptr();
+        let scratch_cap = encoder.scratch.out.capacity();
+        let rgba2 = runs(320, 240, 1 << 24, 4);
+        let out2 = encoder
+            .encode_opaque_rgba(&region(320, 240, &rgba2))
+            .unwrap();
+        assert_eq!(encoder.scratch.out.as_ptr(), scratch_ptr);
+        assert_eq!(encoder.scratch.out.capacity(), scratch_cap);
+        let mut decoder = zimage::Decoder::default();
+        let mut decoded = Vec::new();
+        assert_eq!(decoder.decode(&out2, &mut decoded), Ok((320, 240)));
+        assert!(decoded == rgba2);
     }
 }

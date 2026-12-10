@@ -310,7 +310,7 @@ pub struct Display {
     reading_since: Instant,
     formats: ImageFormats,
     /// Whether zstd images are sent (the client accepts them). Every
-    /// encoding thread has its own encoder ([`pool::with_zstd`]).
+    /// encoding thread has its own encoder ([`pool::with_encoder`]).
     zstd: bool,
     /// Where the images of a frame are encoded side by side, or `None` to
     /// encode them one after another on the session's thread.
@@ -1919,7 +1919,6 @@ impl Display {
     fn emit_encoded(&mut self, encoded: EncodedRect, out: &mut Output) -> FlushStats {
         let EncodedRect {
             rect,
-            data,
             opaque,
             content,
             images,
@@ -1937,7 +1936,7 @@ impl Display {
             Content::Fill(color) => {
                 self.emit_fill(&rect, color, MODE_OVER, out);
                 stats.fills += 1;
-                self.store(&rect, &data, false);
+                self.store_rect(&rect, false);
             }
             Content::Image { kind, bytes, lossy } => {
                 stats.image(kind, bytes.len(), rect.area());
@@ -1950,19 +1949,19 @@ impl Display {
                     &bytes,
                     out,
                 );
-                self.store(&rect, &data, lossy);
+                self.store_rect(&rect, lossy);
             }
             Content::Failed => {}
         }
         stats
     }
 
-    /// Records that the client now shows `data` in `rect`.
-    fn store(&mut self, rect: &Rect, data: &[u8], lossy: bool) {
+    /// Records that the client now shows `self.pixels` in `rect`.
+    fn store_rect(&mut self, rect: &Rect, lossy: bool) {
         let row = rect.w as usize * 4;
-        for (i, y) in (rect.y..rect.bottom()).enumerate() {
+        for y in rect.y..rect.bottom() {
             let start = self.offset(rect.x, y);
-            self.sent[start..start + row].copy_from_slice(&data[i * row..(i + 1) * row]);
+            self.sent[start..start + row].copy_from_slice(&self.pixels[start..start + row]);
         }
         let (cols, rows) = self.tiles_of(rect);
         for ty in rows {
@@ -2336,8 +2335,6 @@ enum Content {
 /// A rectangle of the framebuffer, encoded ([`encode_rect`]).
 struct EncodedRect {
     rect: Rect,
-    /// Its pixels, for the mirror.
-    data: Vec<u8>,
     opaque: bool,
     content: Content,
     /// Images encoded on the way (a JPEG or zstd attempt may be followed
@@ -2345,16 +2342,37 @@ struct EncodedRect {
     images: Vec<EncodedImage>,
 }
 
-/// The pixels of `rect` of `buf`, a surface `width` pixels wide.
-fn extract(buf: &[u8], width: u32, rect: &Rect) -> Vec<u8> {
-    let stride = width as usize * 4;
+/// Returns the pixels of `rect` from `buf` (`width` pixels wide), borrowing
+/// directly when `rect` spans full rows and reusing `scratch` otherwise.
+fn extract_region<'a>(
+    buf: &'a [u8],
+    width: u32,
+    rect: &Rect,
+    scratch: &'a mut Vec<u8>,
+) -> Region<'a> {
     let row = rect.w as usize * 4;
-    let mut data = Vec::with_capacity(rect.area() as usize * 4);
+    if rect.x == 0 && rect.w == width {
+        let start = rect.y as usize * width as usize * 4;
+        let len = rect.h as usize * row;
+        return Region {
+            width: rect.w,
+            height: rect.h,
+            rgba: &buf[start..start + len],
+        };
+    }
+    let stride = width as usize * 4;
+    let total = rect.h as usize * row;
+    scratch.clear();
+    scratch.reserve(total);
     for y in rect.y as usize..rect.bottom() as usize {
         let start = y * stride + rect.x as usize * 4;
-        data.extend_from_slice(&buf[start..start + row]);
+        scratch.extend_from_slice(&buf[start..start + row]);
     }
-    data
+    Region {
+        width: rect.w,
+        height: rect.h,
+        rgba: &scratch[..total],
+    }
 }
 
 /// When a rectangle may be encoded as JPEG.
@@ -2392,23 +2410,18 @@ fn split_large_rect(rect: Rect) -> Vec<Rect> {
 /// content fits, otherwise losslessly. Reads nothing else, so that the
 /// rectangles of a frame can be encoded on several threads.
 fn encode_rect(pixels: &[u8], width: u32, rect: Rect, jpeg: JpegPolicy, zstd: bool) -> EncodedRect {
-    let data = extract(pixels, width, &rect);
-    let opaque = is_opaque(&data);
-    let mut images = Vec::new();
-    let content = {
-        let region = Region {
-            width: rect.w,
-            height: rect.h,
-            rgba: &data,
-        };
-        if let Some(color) = encode::solid_color(&region)
+    pool::with_encoder(|rgba_buf, scratch, zstd_slot| {
+        let region = extract_region(pixels, width, &rect, rgba_buf);
+        let opaque = is_opaque(region.rgba);
+        let mut images = Vec::new();
+        let content = if let Some(color) = encode::solid_color(&region)
             && color[3] == 255
         {
             Content::Fill(color)
         } else if jpeg == JpegPolicy::Hot
             && opaque
             && encode::color_complexity(&region) > 256
-            && let Some(bytes) = encode_jpeg(&region, &mut images)
+            && let Some(bytes) = encode_jpeg(&region, &mut images, &mut scratch.out)
         {
             Content::Image {
                 kind: ImageKind::Jpeg,
@@ -2417,7 +2430,7 @@ fn encode_rect(pixels: &[u8], width: u32, rect: Rect, jpeg: JpegPolicy, zstd: bo
             }
         } else if !opaque {
             match timed_image(ImageKind::Png, &mut images, || {
-                encode::encode_png_rgba(&region).ok()
+                encode::encode_png_rgba(&region, &mut scratch.out).ok()
             }) {
                 Some(bytes) => Content::Image {
                     kind: ImageKind::Png,
@@ -2427,16 +2440,15 @@ fn encode_rect(pixels: &[u8], width: u32, rect: Rect, jpeg: JpegPolicy, zstd: bo
                 None => Content::Failed,
             }
         } else {
-            encode_opaque(&region, jpeg, zstd, &mut images)
+            encode_opaque(&region, jpeg, zstd, &mut images, scratch, zstd_slot)
+        };
+        EncodedRect {
+            rect,
+            opaque,
+            content,
+            images,
         }
-    };
-    EncodedRect {
-        rect,
-        data,
-        opaque,
-        content,
-        images,
-    }
+    })
 }
 
 fn timed_image(
@@ -2450,9 +2462,13 @@ fn timed_image(
     Some(bytes)
 }
 
-fn encode_jpeg(region: &Region, images: &mut Vec<EncodedImage>) -> Option<Vec<u8>> {
+fn encode_jpeg(
+    region: &Region,
+    images: &mut Vec<EncodedImage>,
+    out: &mut Vec<u8>,
+) -> Option<Vec<u8>> {
     timed_image(ImageKind::Jpeg, images, || {
-        encode::encode_jpeg(region, 80).ok()
+        encode::encode_jpeg_into(region, 80, out).ok()
     })
 }
 
@@ -2463,13 +2479,22 @@ fn encode_opaque(
     jpeg: JpegPolicy,
     zstd: bool,
     images: &mut Vec<EncodedImage>,
+    scratch: &mut encode::EncodeScratch,
+    zstd_slot: &mut Option<encode::ZstdEncoder>,
 ) -> Content {
     let zstd_fits = zstd && zimage::fits(region.width, region.height);
-    if let Some((palette, indices)) = encode::palettize(region) {
+    if encode::palettize_into(region, &mut scratch.palette, &mut scratch.indices) {
         if zstd_fits
             && let Some(bytes) = timed_image(ImageKind::Zstd, images, || {
-                pool::with_zstd(|z| {
-                    z.encode_indexed(region.width, region.height, &palette, &indices)
+                pool::zstd_mut(zstd_slot).and_then(|z| {
+                    z.encode_indexed_with(
+                        region.width,
+                        region.height,
+                        &scratch.palette,
+                        &scratch.indices,
+                        &mut scratch.packed,
+                        &mut scratch.out,
+                    )
                 })
             })
         {
@@ -2480,7 +2505,15 @@ fn encode_opaque(
             };
         }
         return match timed_image(ImageKind::Png, images, || {
-            encode::encode_png_indexed(region.width, region.height, &palette, &indices).ok()
+            encode::encode_png_indexed(
+                region.width,
+                region.height,
+                &scratch.palette,
+                &scratch.indices,
+                &mut scratch.packed,
+                &mut scratch.out,
+            )
+            .ok()
         }) {
             Some(bytes) => Content::Image {
                 kind: ImageKind::Png,
@@ -2493,7 +2526,8 @@ fn encode_opaque(
     if encode::is_flat(region) {
         if zstd_fits
             && let Some(bytes) = timed_image(ImageKind::Zstd, images, || {
-                pool::with_zstd(|z| z.encode_rgb(region))
+                pool::zstd_mut(zstd_slot)
+                    .and_then(|z| z.encode_rgb_with(region, &mut scratch.rgb, &mut scratch.out))
             })
         {
             return Content::Image {
@@ -2503,7 +2537,7 @@ fn encode_opaque(
             };
         }
     } else if jpeg == JpegPolicy::NonFlat
-        && let Some(bytes) = encode_jpeg(region, images)
+        && let Some(bytes) = encode_jpeg(region, images, &mut scratch.out)
     {
         return Content::Image {
             kind: ImageKind::Jpeg,
@@ -2512,7 +2546,7 @@ fn encode_opaque(
         };
     }
     match timed_image(ImageKind::Png, images, || {
-        encode::encode_png_rgb(region).ok()
+        encode::encode_png_rgb(region, &mut scratch.rgb, &mut scratch.out).ok()
     }) {
         Some(bytes) => Content::Image {
             kind: ImageKind::Png,
