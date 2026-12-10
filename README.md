@@ -56,7 +56,7 @@ The reference client draws each layer on a 2D `<canvas>` on the page's main thre
 
 ## Features
 
-- **Remote desktops and terminals**: VNC, RDP, and SSH via `molcajeted` or stock `guacd` (plus Telnet and Kubernetes via stock `guacd`). RDP supports dynamic window resizing and HiDPI display scaling; SSH bundles DejaVu Sans Mono, NanumGothicCoding for Korean/CJK text and Noto Emoji for monochrome emoji, with clickable links, touch scrolling/selection/pinch-to-zoom, and mobile/desktop key bars with standalone PWA support on iPadOS and keyboard-capture full screen on desktop Chromium.
+- **Remote desktops and terminals**: VNC, RDP, and SSH via `molcajeted` or stock `guacd` (plus Telnet and Kubernetes via stock `guacd`). RDP supports dynamic window resizing and HiDPI display scaling; SSH bundles DejaVu Sans Mono, NanumGothicCoding for Korean/CJK text and Noto Emoji for monochrome emoji, with clickable links, an option to open in a named tmux session (split panes that are still there on the next connect), touch scrolling/selection/pinch-to-zoom, and mobile/desktop key bars with standalone PWA support on iPadOS and keyboard-capture full screen on desktop Chromium.
 - **Sessions that survive a reload**: `molcajeted` holds dropped tunnels for a configurable grace period (default 120 s RDP/VNC, 300 s SSH) while pausing remote display updates, letting the same browser seamlessly reattach after reloads or short outages.
 - **IronRDP's web client for RDP**: connections can open with [IronRDP](https://github.com/Devolutions/IronRDP)'s browser client (`rdp-relay`) using one-time credentials while keeping stored server passwords on `molcajeted`.
 - **File transfer**: SFTP in SSH and a shared drive (`\\tsclient\<name>`) in RDP with drag-and-drop uploads, streaming disk downloads in Chrome/Edge, direction blocks, and `max-file-size` limits.
@@ -108,7 +108,7 @@ Requirements: Rust `1.94+` with `wasm32-unknown-unknown`, `wasm-bindgen-cli` `0.
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 
-# Test targets: stock guacd 1.6.0, X11/VNC, OpenSSH, and xrdp (127.0.0.1:3390)
+# Test targets: stock guacd 1.6.0, X11/VNC, OpenSSH (with and without tmux), and xrdp (127.0.0.1:3390)
 docker compose -f docker/compose.yml up -d --build
 
 # Build wasm client and web UI into web/dist, then run the gateway

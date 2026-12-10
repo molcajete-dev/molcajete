@@ -13,6 +13,7 @@
 //! - [`render`], [`font`], [`boxdraw`], [`color`]: drawing cells
 //! - [`keys`], [`mouse`]: input translation
 //! - [`link`]: links under the pointer
+//! - [`tmux`]: opening the terminal in a tmux session
 //! - [`bridge`]: the session loop tying it all together
 
 mod boxdraw;
@@ -23,10 +24,13 @@ mod font;
 pub(crate) mod fuzz;
 mod keys;
 mod link;
+#[cfg(test)]
+mod live;
 mod mouse;
 mod render;
 mod settings;
 mod terminal;
+mod tmux;
 
 use std::future::Future;
 
@@ -58,6 +62,13 @@ pub async fn run(
     params: Params,
 ) -> anyhow::Result<()> {
     let mut settings = Settings::from_params(&params, &info);
+    if let Err(err) = settings.startup() {
+        send_error(&mut writer, &err.to_string(), Status::CLIENT_BAD_REQUEST).await;
+        return Ok(());
+    }
+    if settings.command.is_some() && settings.tmux_session.is_some() {
+        warn!("tmux-session is ignored: command is set and takes its place");
+    }
     let sftp = files::SftpSettings::from_params(|name| params.get(name).map(str::to_owned));
     let mut jump = match Chain::from_params(&params) {
         Ok(jump) => jump,
@@ -235,20 +246,22 @@ async fn connect_and_run(
     info!(%target, user = credentials.username, "SSH authenticated");
 
     let size = renderer.grid_size(display.width(), display.height());
-    let channel =
-        match client::open_session(&handle, &settings, Bridge::pty_size(&renderer, size)).await {
-            Ok(channel) => channel,
-            Err(err) => {
-                warn!(%target, error = %err, "cannot open the SSH session");
-                send_error(
-                    &mut writer,
-                    "Unable to open an SSH session",
-                    Status::UPSTREAM_ERROR,
-                )
-                .await;
-                return Ok(());
-            }
-        };
+    // Checked in `run`, before anything was asked of the user.
+    let command = settings.startup().ok().flatten();
+    let pty = Bridge::pty_size(&renderer, size);
+    let channel = match client::open_session(&handle, &settings, command.as_deref(), pty).await {
+        Ok(channel) => channel,
+        Err(err) => {
+            warn!(%target, error = %err, "cannot open the SSH session");
+            send_error(
+                &mut writer,
+                "Unable to open an SSH session",
+                Status::UPSTREAM_ERROR,
+            )
+            .await;
+            return Ok(());
+        }
+    };
     // Files go over the same connection, in an SFTP channel of their own.
     let files = match sftp {
         Some(sftp) => match handle.channel_open_session().await {

@@ -80,6 +80,10 @@ Before committing UI changes, also run the manual `web/` checks (`bun run format
   MOLCAJETE_TEST_OPENLDAP=$PWD/docker/ldap MOLCAJETE_TEST_AD=$PWD/docker/ldap \
     cargo test -p molcajete-gateway tests::ldap
   ```
+- **SSH sessions in tmux** (ignored by default; needs `ssh` and `ssh-plain` from `docker/compose.yml`):
+  ```sh
+  cargo test -p molcajete-daemon ssh::live -- --ignored
+  ```
 - **Daemon benchmarks** (ignored by default):
   ```sh
   cargo test --release -p molcajete-daemon display::bench -- --ignored --nocapture --test-threads=1

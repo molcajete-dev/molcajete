@@ -40,7 +40,8 @@ Connection managers and administrators configure connections under *Connections*
 - **Id**: `1–64` characters (`[A-Za-z0-9._-]`), used in `#/connect/<id>`, recording names, and metrics; immutable after creation.
 - **Name** and **Folder**: display name and folder placement.
 - **Protocol**: `vnc`, `rdp`, `ssh`, `telnet`, or `kubernetes` (`molcajeted` serves `vnc`, `rdp`, `ssh`; `telnet` and `kubernetes` require stock `guacd`).
-- **Parameters**: protocol settings sent to the daemon in `connect` (host, port, credentials, RDP security/layout/resize/DPI, SSH private key/font size, Kubernetes namespace/pod/container, plus arbitrary Guacamole key/value pairs under *Network & advanced*). Empty values are omitted.
+- **Parameters**: protocol settings sent to the daemon in `connect` (host, port, credentials, RDP security/layout/resize/DPI, SSH private key/tmux session/font size, Kubernetes namespace/pod/container, plus arbitrary Guacamole key/value pairs under *Network & advanced*). Empty values are omitted.
+- **Open in tmux session** (`tmux-session`, SSH with `molcajeted`): the terminal opens in the tmux session of this name (letters, digits, `-` and `_`), creating it on the first connect and attaching to it afterwards, so what runs there survives closing the tab and the [resume timeout](#sessions-that-outlive-their-tunnel-resume). tmux must be installed on the remote host; without it the terminal says so and continues in the login shell. See [tmux sessions](getting-started.md#tmux-sessions-and-claude-code-agent-teams).
 - **RDP visual effects**: toggles for `enable-wallpaper`, `enable-theming`, `enable-font-smoothing`, `enable-full-window-drag`, `enable-desktop-composition`, and `enable-menu-animations`. Each enabled switch stores `"true"` (unselected stores nothing; server Group Policy can still override).
 - **Clipboard and input**:
   - *Read-only* (`read-only`): blocks keyboard, pointer, touch, and client clipboard input (implies `disable-paste`).

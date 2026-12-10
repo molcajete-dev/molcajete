@@ -65,6 +65,8 @@ export const enConnections = {
   'connections.form.validation.missingName': 'Give the connection a name.',
   'connections.form.validation.invalidPort': 'The guacd port must be a number.',
   'connections.form.validation.invalidTimeout': 'The handshake timeout must be 1 to 3600 seconds.',
+  'connections.form.validation.invalidTmuxSession':
+    'The tmux session name can have up to 64 letters, digits, hyphens and underscores.',
 
   'connections.param.defaultPlaceholder': 'Default',
   'connections.secret.storedPlaceholder': 'Saved — type to replace',
@@ -241,6 +243,9 @@ export const enConnections = {
   'connections.protocols.ssh.privateKey': 'Private key',
   'connections.protocols.ssh.passphrase': 'Key passphrase',
   'connections.protocols.ssh.fontSize': 'Font size',
+  'connections.protocols.ssh.tmuxSession': 'Open in tmux session',
+  'connections.protocols.ssh.tmuxSessionDescription':
+    'The terminal opens in the tmux session of this name, and again when you reconnect. tmux must be installed on the remote host.',
   'connections.protocols.k8s.namespace': 'Namespace',
   'connections.protocols.k8s.pod': 'Pod',
   'connections.protocols.k8s.container': 'Container',
