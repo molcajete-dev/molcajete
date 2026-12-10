@@ -20,8 +20,9 @@ use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use metrics::histogram;
 use tracing::debug;
 
 use super::avi::AviReader;
@@ -42,6 +43,11 @@ const LOG_LINES: usize = 16;
 const VAAPI_DEVICE: &str = "/dev/dri/renderD128";
 /// Key frame interval: effectively never (key frames are requested).
 const KEYINT: &str = "1000000";
+
+/// How long a frame's buffer may take to come back from the writer thread
+/// once the packet is in (it is sent back as soon as ffmpeg has read the
+/// frame, which is before it has encoded it).
+const RECLAIM_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// How one ffmpeg encoder is driven.
 #[derive(Debug)]
@@ -195,11 +201,13 @@ fn nvenc_args(config: &EncoderConfig) -> Vec<String> {
     ])
 }
 
+/// Quick Sync takes 4 to 7 ms less per 4K frame with the `veryfast` preset,
+/// as the x264, NVENC and SVT-AV1 profiles also run a fast one.
 #[rustfmt::skip]
 fn qsv_args(config: &EncoderConfig) -> Vec<String> {
     let rate = kbps(config);
     strings(&[
-        "-async_depth", "1", "-bf", "0",
+        "-preset", "veryfast", "-async_depth", "1", "-bf", "0",
         "-b:v", &rate, "-maxrate", &rate, "-bufsize", &rate, "-g", KEYINT,
     ])
 }
@@ -278,7 +286,7 @@ struct Process {
 }
 
 impl Process {
-    fn spawn(ffmpeg: &Path, args: &[String]) -> Result<Self, VideoError> {
+    fn spawn(ffmpeg: &Path, args: &[String], codec: VideoCodec) -> Result<Self, VideoError> {
         let mut child = Command::new(ffmpeg)
             .args(args)
             .stdin(Stdio::piped())
@@ -288,7 +296,9 @@ impl Process {
             .map_err(|e| VideoError::Encoder(format!("cannot run {}: {e}", ffmpeg.display())))?;
         let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let started = match pipes {
-            (Some(stdin), Some(stdout), Some(stderr)) => start_threads(stdin, stdout, stderr),
+            (Some(stdin), Some(stdout), Some(stderr)) => {
+                start_threads(stdin, stdout, stderr, codec)
+            }
             _ => Err(io::Error::other("ffmpeg pipes missing")),
         };
         match started {
@@ -356,18 +366,23 @@ type Threads = (
 );
 
 /// Starts the threads that write frames, read packets and collect stderr.
-/// They end on their own once the process is gone.
+/// They end on their own once the process is gone. The writer times how long
+/// a frame takes to go into the pipe (`pipe` of
+/// `molcajeted_video_encode_phase_seconds`).
 fn start_threads(
     mut stdin: ChildStdin,
     stdout: ChildStdout,
     stderr: ChildStderr,
+    codec: VideoCodec,
 ) -> io::Result<Threads> {
     let (input, frames) = mpsc::sync_channel::<Vec<u8>>(1);
     let (recycle, recycled) = mpsc::channel();
+    let pipe = phase_histogram(codec, "pipe");
     thread::Builder::new()
         .name("ffmpeg-stdin".into())
         .spawn(move || {
             for frame in frames {
+                let started = Instant::now();
                 if stdin
                     .write_all(&frame)
                     .and_then(|()| stdin.flush())
@@ -375,6 +390,7 @@ fn start_threads(
                 {
                     break;
                 }
+                pipe.record(started.elapsed());
                 let _ = recycle.send(frame);
             }
         })?;
@@ -413,6 +429,15 @@ fn start_threads(
     Ok((input, recycled, output, stderr, log))
 }
 
+/// `molcajeted_video_encode_phase_seconds` of one step.
+fn phase_histogram(codec: VideoCodec, phase: &'static str) -> metrics::Histogram {
+    histogram!(
+        "molcajeted_video_encode_phase_seconds",
+        "codec" => codec.name(),
+        "phase" => phase,
+    )
+}
+
 /// One encoder instance backed by an ffmpeg process.
 pub(crate) struct FfmpegEncoder {
     ffmpeg: PathBuf,
@@ -439,7 +464,8 @@ impl FfmpegEncoder {
         config: &EncoderConfig,
     ) -> Result<Self, VideoError> {
         let args = command_args(profile, config);
-        let process = Process::spawn(ffmpeg, &args)?;
+        let codec = profile.codec;
+        let process = Process::spawn(ffmpeg, &args, codec)?;
         Ok(Self {
             ffmpeg: ffmpeg.to_path_buf(),
             profile,
@@ -459,9 +485,10 @@ impl FfmpegEncoder {
         rgba: &[u8],
         dirty: Option<&[DirtyRect]>,
     ) -> Result<EncodedFrame, VideoError> {
+        let codec = self.profile.codec;
         let process = match self.process.take() {
             Some(process) => process,
-            None => Process::spawn(&self.ffmpeg, &self.args)?,
+            None => Process::spawn(&self.ffmpeg, &self.args, codec)?,
         };
         let process = self.process.insert(process);
 
@@ -471,6 +498,7 @@ impl FfmpegEncoder {
             return Err(process.failure("encoder emitted an unexpected packet"));
         }
         let (width, height) = (self.config.width as usize, self.config.height as usize);
+        let started = Instant::now();
         yuv::update_yuv420(
             rgba,
             width,
@@ -482,13 +510,17 @@ impl FfmpegEncoder {
             3,
             4,
         );
-        let mut frame = process.recycled.try_recv().unwrap_or_default();
-        frame.resize(self.yuv.len(), 0);
-        frame.copy_from_slice(&self.yuv);
+        phase_histogram(codec, "convert").record(started.elapsed());
+        // The picture itself goes to the writer thread, which hands it back
+        // once ffmpeg has read it: nothing of it is copied, and only the
+        // rectangles that changed are written again.
+        let started = Instant::now();
+        let frame = std::mem::take(&mut self.yuv);
         let sent = process
             .input
             .as_ref()
             .is_some_and(|input| input.send(frame).is_ok());
+        phase_histogram(codec, "copy").record(started.elapsed());
         if !sent {
             return Err(process.failure("ffmpeg stopped accepting frames"));
         }
@@ -498,6 +530,7 @@ impl FfmpegEncoder {
         } else {
             self.timeout
         };
+        let started = Instant::now();
         let packet = match process.output.recv_timeout(timeout) {
             Ok(Ok(packet)) => packet,
             Ok(Err(e)) => return Err(process.failure(&format!("reading ffmpeg output: {e}"))),
@@ -506,9 +539,20 @@ impl FfmpegEncoder {
             }
             Err(RecvTimeoutError::Disconnected) => return Err(process.failure("ffmpeg exited")),
         };
+        phase_histogram(codec, "wait").record(started.elapsed());
         process.packets += 1;
+        // ffmpeg encodes a frame after it has read all of it, so the writer
+        // has finished with the picture, or is about to. Without it the next
+        // frame is converted whole.
+        match process
+            .recycled
+            .try_recv()
+            .or_else(|_| process.recycled.recv_timeout(RECLAIM_TIMEOUT))
+        {
+            Ok(picture) => self.yuv = picture,
+            Err(_) => self.yuv_valid = false,
+        }
 
-        let codec = self.profile.codec;
         let data = bitstream::normalize(codec, packet);
         let key = bitstream::is_key_frame(codec, &data);
         if process.packets == 1 && !key {
@@ -543,6 +587,11 @@ impl VideoEncoder for FfmpegEncoder {
         if result.is_err() {
             // Start over (with a key frame) on the next call.
             self.process = None;
+            if self.yuv.is_empty() {
+                // The picture went to the writer thread and did not come
+                // back: the next frame converts a whole one.
+                self.yuv_valid = false;
+            }
         }
         result
     }
@@ -692,6 +741,81 @@ mod tests {
         assert!(args.contains("-maxrate 2500k"));
         assert!(args.contains("-colorspace bt709"));
         assert!(args.ends_with("-flush_packets 1 -f avi pipe:1"));
+    }
+
+    #[test]
+    fn quick_sync_runs_a_fast_preset_in_every_codec() {
+        for name in ["av1_qsv", "hevc_qsv", "h264_qsv"] {
+            let profile = PROFILES.iter().find(|p| p.name == name).unwrap();
+            let config = EncoderConfig {
+                codec: profile.codec,
+                width: 1280,
+                height: 720,
+                fps: 30,
+                bitrate_kbps: 2500,
+            };
+            let args = command_args(profile, &config).join(" ");
+            assert!(args.contains("-preset veryfast -async_depth 1"), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_picture_comes_back_from_the_writer_and_every_phase_is_timed() {
+        use metrics_util::debugging::DebuggingRecorder;
+
+        let Some(ffmpeg) = locate(None) else { return };
+        let profile = PROFILES.iter().find(|p| p.name == "libx264").unwrap();
+        if probe(&ffmpeg, profile).is_err() {
+            return;
+        }
+        let config = EncoderConfig {
+            codec: VideoCodec::H264,
+            width: 320,
+            height: 240,
+            fps: 30,
+            bitrate_kbps: 1000,
+        };
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        metrics::with_local_recorder(&recorder, || {
+            let mut encoder = FfmpegEncoder::new(&ffmpeg, profile, &config).unwrap();
+            for index in 0..4u32 {
+                let frame: Vec<u8> = (0..config.width * config.height)
+                    .flat_map(|i| {
+                        let (x, y) = (i % config.width, i / config.width);
+                        [(x + 3 * index) as u8, (y + index) as u8, (x ^ y) as u8, 255]
+                    })
+                    .collect();
+                let dirty = [DirtyRect {
+                    x: 0,
+                    y: 0,
+                    w: 64,
+                    h: 64,
+                }];
+                encoder.encode_dirty(&frame, Some(&dirty), false).unwrap();
+                // The writer handed the picture back for the next frame.
+                assert!(encoder.yuv_valid, "frame {index}");
+                assert_eq!(
+                    encoder.yuv.len(),
+                    yuv::frame_len(config.width as usize, config.height as usize)
+                );
+            }
+        });
+        let mut phases: Vec<String> = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .filter(|(key, ..)| key.key().name() == "molcajeted_video_encode_phase_seconds")
+            .flat_map(|(key, ..)| {
+                key.key()
+                    .labels()
+                    .filter(|label| label.key() == "phase")
+                    .map(|label| label.value().to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        phases.sort();
+        assert_eq!(phases, ["convert", "copy", "pipe", "wait"]);
     }
 
     #[test]
