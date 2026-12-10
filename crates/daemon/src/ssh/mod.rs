@@ -24,6 +24,8 @@ mod font;
 pub(crate) mod fuzz;
 mod keys;
 mod link;
+#[cfg(test)]
+mod live;
 mod mouse;
 mod render;
 mod settings;
