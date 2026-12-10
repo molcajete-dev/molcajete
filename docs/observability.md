@@ -83,6 +83,7 @@ Histogram bucket families (`crates/telemetry/src/lib.rs`):
 | `molcajeted_video_streams_total` | Counter | `codec`, `mode` | Video stream starts (`codec`: `av1`, `h265`, `h264`; `mode`: `auto`, `full-screen`). |
 | `molcajeted_video_failures_total` | Counter | | Video encoder errors (3 in one session disables video mode). |
 | `molcajeted_video_encode_seconds` | Histogram | `codec`, `mode`, `key` | Per-frame video encode time (`key`: `true` \| `false`). |
+| `molcajeted_video_encode_phase_seconds` | Histogram | `codec`, `phase` | Steps of an ffmpeg video encode: `convert` (RGBA to YUV of the changed rectangles), `copy` (handing the picture to the writer thread), `wait` (until the packet is back); these add up to the encode time. `pipe` is the writer thread putting the picture into ffmpeg's stdin and overlaps `wait`. |
 | `molcajeted_video_frame_bytes` | Histogram | `codec`, `mode`, `key` | Per-frame video payload bytes. |
 | `molcajeted_video_frames_skipped_total` | Counter | `codec` | Frames dropped by rate control (e.g. VideoToolbox). |
 | `molcajeted_video_bitrate_raises_total` | Counter | `codec` | Bitrate increases from encoder skip starvation or congestion recovery. |
