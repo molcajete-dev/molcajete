@@ -22,7 +22,7 @@ cargo install wasm-bindgen-cli --version 0.2.130 --locked
 
 ### Start test targets and the gateway
 
-`docker/compose.yml` starts stock `guacd` (`guacamole/guacd:1.6.0`), an X11 desktop over VNC (`secret`), an OpenSSH server (`guac` / `guac`), and an xrdp desktop (`ubuntu` / `ubuntu`, published on `127.0.0.1:3390` to avoid colliding with Windows RDP on `3389`):
+`docker/compose.yml` starts stock `guacd` (`guacamole/guacd:1.6.0`), an X11 desktop over VNC (`secret`), an OpenSSH server with tmux (`guac` / `guac`) and one without (`ssh-plain`, `127.0.0.1:2223`), and an xrdp desktop (`ubuntu` / `ubuntu`, published on `127.0.0.1:3390` to avoid colliding with Windows RDP on `3389`):
 
 ```sh
 docker compose -f docker/compose.yml up -d --build
@@ -104,6 +104,20 @@ Press **Ctrl+Alt+Shift** (or tap the menu button) to open the session menu:
   - Tapping a modifier (`Ctrl`, `Alt`, `Shift`, `Cmd`) once holds it for the next key press (`once`); tapping again locks it (`locked`); tapping a third time releases it (`off`).
 - **Standalone web app (iPadOS / mobile)**: adding molcajete to the Home Screen launches it in `standalone` display mode, where the pages and remote sessions fill the screen below the status bar without the system blur over their top, and without Safari's tab bar so shortcuts like `Cmd+T` and `Cmd+N` reach the remote session.
 - **Keyboard capture full screen (desktop Chromium)**: turning on **Capture keyboard (full screen)** in the session menu enters JavaScript full screen (`requestFullscreen()`) and locks keyboard shortcuts so `Cmd+W`, `Cmd+T`, `Cmd+N`, `Cmd+Q` (`Ctrl+W`, etc. elsewhere) reach the remote desktop or terminal. Browser-initiated full screen (F11 or the green window button) does not activate the lock. Hold **Esc** to exit full screen and release the lock; OS-level shortcuts such as `Cmd+Tab` and `Cmd+Space` may still be taken by macOS. Outside capture mode, closing or reloading the tab while connected prompts for confirmation before leaving the session.
+
+### tmux sessions and Claude Code agent teams
+
+An SSH connection with *Open in tmux session* (`tmux-session`) set opens in that tmux session instead of the login shell. Opening the connection again attaches to the same session, with everything that was running in it.
+
+- **Prerequisite**: tmux on the remote host (3.2 or later for true colour). Without it the terminal prints `molcajete: tmux was not found on this host; starting a shell instead` and continues in the login shell.
+- **Mouse and clipboard**: molcajete does not change tmux's options. Add these to `~/.tmux.conf` on the remote host so that a click selects a pane, the wheel scrolls the pane under the pointer, borders can be dragged, and text copied in tmux or by an application inside it reaches the local clipboard:
+  ```
+  set -g mouse on
+  set -g set-clipboard on
+  ```
+  Hold `Shift` while dragging to select text with molcajete instead of tmux.
+- **Scrollback**: tmux draws on the alternate screen, so `Shift+PgUp` / `Shift+PgDn` have no history to show. Scroll with the wheel (`mouse on`) or tmux's copy mode (`Ctrl+B` `[`).
+- **Claude Code agent teams**: Claude Code shows each teammate in its own pane only [inside tmux](https://code.claude.com/docs/en/agent-teams#choose-a-display-mode). Set `tmux-session` on the connection, set `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` on the remote host, and start `claude` in the terminal (with `--teammate-mode tmux` when the panes do not open). The teammates' panes open in the same terminal, and are still there when the connection is opened again.
 
 ### Audio autoplay
 
