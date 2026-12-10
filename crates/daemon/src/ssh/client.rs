@@ -271,12 +271,14 @@ pub struct PtySize {
     pub height: u32,
 }
 
-/// Opens the session channel: environment, PTY, then the shell or command.
-/// The reply to the shell/exec request arrives on the channel as
-/// `ChannelMsg::Success` or `ChannelMsg::Failure`.
+/// Opens the session channel: environment, PTY, then the shell or
+/// `command` ([`Settings::startup`]). The reply to the shell/exec request
+/// arrives on the channel as `ChannelMsg::Success` or
+/// `ChannelMsg::Failure`.
 pub async fn open_session(
     handle: &SshHandle,
     settings: &Settings,
+    command: Option<&str>,
     size: PtySize,
 ) -> Result<Channel<Msg>, russh::Error> {
     let channel = handle.channel_open_session().await?;
@@ -298,8 +300,8 @@ pub async fn open_session(
             &modes,
         )
         .await?;
-    match &settings.command {
-        Some(command) => channel.exec(true, command.as_str()).await?,
+    match command {
+        Some(command) => channel.exec(true, command).await?,
         None => channel.request_shell(true).await?,
     }
     Ok(channel)

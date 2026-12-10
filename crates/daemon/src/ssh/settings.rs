@@ -1,13 +1,17 @@
 //! SSH connection parameters, named and defaulted like guacd's SSH plugin.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::handshake::{ClientInfo, Params};
 
-/// Connection parameters accepted by the SSH protocol. All names except
-/// `font-path` (an extension: font files or directories searched before
-/// the system fonts, separated by `:`) are guacd's.
+use super::tmux;
+
+/// Connection parameters accepted by the SSH protocol. All names are
+/// guacd's except two extensions: `font-path` (font files or directories
+/// searched before the system fonts, separated by `:`) and `tmux-session`
+/// (the tmux session the terminal opens in, see [`super::tmux`]).
 pub const ARGS: &[&str] = &[
     "hostname",
     "port",
@@ -30,6 +34,7 @@ pub const ARGS: &[&str] = &[
     "disable-copy",
     "disable-paste",
     "server-alive-interval",
+    "tmux-session",
 ];
 
 /// Terminal type announced when the PTY is requested. guacd uses `linux`;
@@ -50,6 +55,9 @@ pub struct Settings {
     pub passphrase: Option<String>,
     /// Command run instead of a login shell.
     pub command: Option<String>,
+    /// Name of the tmux session to open the terminal in, as given: see
+    /// [`Settings::startup`]. `command` takes precedence.
+    pub tmux_session: Option<String>,
     pub font_name: Option<String>,
     /// Font size in points.
     pub font_size: f32,
@@ -89,6 +97,10 @@ impl Settings {
             private_key: owned("private-key"),
             passphrase: owned("passphrase"),
             command: owned("command"),
+            tmux_session: get("tmux-session")
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned),
             font_name: owned("font-name"),
             font_size: get("font-size").and_then(font_size).unwrap_or(12.0),
             font_path: get("font-path")
@@ -120,11 +132,28 @@ impl Settings {
         }
     }
 
+    /// What the session channel runs: `command`, else the tmux session,
+    /// else `None` for the login shell.
+    pub fn startup(&self) -> Result<Option<Cow<'_, str>>, InvalidTmuxSession> {
+        match (&self.command, &self.tmux_session) {
+            (Some(command), _) => Ok(Some(Cow::Borrowed(command))),
+            (None, Some(name)) => tmux::command(name)
+                .map(|command| Some(Cow::Owned(command)))
+                .ok_or(InvalidTmuxSession),
+            (None, None) => Ok(None),
+        }
+    }
+
     /// Whether keys follow the Linux console rather than xterm.
     pub fn linux_keys(&self) -> bool {
         self.terminal_type.starts_with("linux")
     }
 }
+
+/// `tmux-session` is not a name tmux and the shell both take as it is.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("tmux-session may only contain letters, digits, \"-\" and \"_\" (at most 64)")]
+pub struct InvalidTmuxSession;
 
 /// A `font-size` value: points, more than none.
 pub fn font_size(value: &str) -> Option<f32> {
@@ -164,6 +193,25 @@ mod tests {
         assert!(s.server_alive_interval.is_none());
         assert!(s.font_path.is_empty());
         assert!(!s.linux_keys());
+        assert_eq!(s.startup(), Ok(None));
+    }
+
+    #[test]
+    fn startup_command() {
+        let info = ClientInfo::default();
+        let s = settings(&[("tmux-session", " team ")], &info);
+        assert_eq!(s.tmux_session.as_deref(), Some("team"));
+        let command = s.startup().unwrap().unwrap();
+        assert!(command.contains("new-session -A -s team;"), "{command}");
+
+        // `command` is run as it is, whatever `tmux-session` says.
+        let s = settings(&[("command", "htop"), ("tmux-session", "a b")], &info);
+        assert_eq!(s.startup().unwrap().as_deref(), Some("htop"));
+
+        let s = settings(&[("tmux-session", "a b")], &info);
+        assert_eq!(s.startup(), Err(InvalidTmuxSession));
+        let s = settings(&[("tmux-session", "  ")], &info);
+        assert_eq!(s.startup(), Ok(None));
     }
 
     #[test]
