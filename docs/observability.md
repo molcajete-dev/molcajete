@@ -94,7 +94,7 @@ Histogram bucket families (`crates/telemetry/src/lib.rs`):
 | `molcajeted_egfx_passthrough_sessions` | Gauge | | RDP sessions currently passing MS-RDPEGFX H.264 straight to the browser. |
 | `molcajeted_egfx_passthrough_frames_total` | Counter | | Frames forwarded via EGFX passthrough. |
 | `molcajeted_egfx_passthrough_bytes_total` | Counter | | Bytes forwarded via EGFX passthrough. |
-| `molcajeted_egfx_passthrough_switches_total` | Counter | `to`, `reason` | Passthrough mode transitions (`to`: `server_decode` \| `passthrough`; `reason`: `viewer_joined`, `client_rejected_stream`, `client_unsupported`, `disallowed_before_activation`, `no_viewers_left`, `other`). |
+| `molcajeted_egfx_passthrough_switches_total` | Counter | `to`, `reason` | Passthrough mode transitions (`to`: `server_decode` \| `passthrough`; `reason`: `viewer_joined` (only when a joined user or recording cannot be served by the side decoder: pre-V10.3 server, no local H.264 decoder, or the side decoder failed or fell behind), `client_rejected_stream`, `client_unsupported`, `disallowed_before_activation`, `no_viewers_left`, `other`). |
 
 ### `molcajete-gateway` metrics
 

@@ -225,6 +225,26 @@ impl Shared {
         regions: &[Rect],
         cursor: Option<&Cursor>,
     ) {
+        self.publish_inner(setup, frame, regions, Some(cursor));
+    }
+
+    /// Takes a framebuffer that does not come with the cursor (the owner's
+    /// pictures decoded on the side while its client gets the server's own
+    /// stream): the cursor the shared screen has stays as it is, whether it
+    /// came from [`Shared::set_cursor`] or from an earlier snapshot.
+    pub fn publish_screen(&self, setup: Setup, frame: Frame<'_>, regions: &[Rect]) {
+        self.publish_inner(setup, frame, regions, None);
+    }
+
+    /// `cursor`: `Some` brings the cursor with the pixels (`None` for no
+    /// cursor at all), `None` leaves the one the screen has.
+    fn publish_inner(
+        &self,
+        setup: Setup,
+        frame: Frame<'_>,
+        regions: &[Rect],
+        cursor: Option<Option<&Cursor>>,
+    ) {
         let mut state = self.lock();
         let state = &mut *state;
         let screen = &mut state.screen;
@@ -237,7 +257,9 @@ impl Shared {
             screen.height = frame.height;
             screen.pixels.clear();
             screen.pixels.extend_from_slice(frame.pixels);
-            if screen.cursor.as_ref() != cursor {
+            if let Some(cursor) = cursor
+                && screen.cursor.as_ref() != cursor
+            {
                 screen.cursor = cursor.cloned();
                 screen.cursor_version += 1;
             }
@@ -359,6 +381,25 @@ struct Viewer {
     shared: Arc<Shared>,
     slot: u64,
     wake: Arc<Notify>,
+}
+
+#[cfg(test)]
+impl Shared {
+    /// A joined user that holds its place and looks at nothing, for tests of
+    /// whoever publishes the screen.
+    pub(crate) fn join_for_test(self: &Arc<Self>) -> Box<dyn std::any::Any> {
+        Box::new(self.join())
+    }
+
+    /// The shared screen: its size and pixels.
+    pub(crate) fn screen_for_test(&self) -> (u32, u32, Vec<u8>) {
+        let state = self.lock();
+        (
+            state.screen.width,
+            state.screen.height,
+            state.screen.pixels.clone(),
+        )
+    }
 }
 
 impl Drop for Viewer {

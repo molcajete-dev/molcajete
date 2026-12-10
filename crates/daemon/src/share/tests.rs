@@ -127,6 +127,52 @@ async fn joined_users_get_the_whole_screen_then_the_changes() {
     assert!(connections().get("$screen").is_none());
 }
 
+fn frame(width: u32, height: u32, pixels: &[u8]) -> Frame<'_> {
+    Frame {
+        width,
+        height,
+        pixels,
+    }
+}
+
+#[tokio::test]
+async fn a_screen_published_without_a_cursor_keeps_the_cursor_of_the_screen() {
+    let owner = Owner::register("$sidecar", "rdp", ARGS);
+    owner
+        .run(async {
+            let shared = current().expect("owner's connection");
+            let setup = Setup {
+                pacing: Pacing::DESKTOP,
+                lossless: true,
+                video: false,
+            };
+            let viewer = shared.join();
+            let cursor = (1, 1, 8, 8, noise(8, 8, 4));
+            shared.set_cursor(Some(&cursor));
+            let pixels = noise(64, 64, 5);
+
+            // The first picture, and a new size: both are snapshots, and
+            // neither takes the cursor away.
+            shared.publish_screen(setup, frame(64, 64, &pixels), &[Rect::new(0, 0, 64, 64)]);
+            assert_eq!(shared.lock().screen.cursor.as_ref(), Some(&cursor));
+            let bigger = noise(128, 64, 6);
+            shared.publish_screen(setup, frame(128, 64, &bigger), &[Rect::new(0, 0, 128, 64)]);
+            {
+                let state = shared.lock();
+                assert_eq!(state.screen.cursor.as_ref(), Some(&cursor));
+                assert_eq!((state.screen.width, state.screen.height), (128, 64));
+                assert!(state.screen.pixels == bigger);
+            }
+
+            // A cursor that comes with the pixels still replaces it.
+            let other = (0, 0, 4, 4, noise(4, 4, 7));
+            shared.publish(setup, frame(64, 64, &pixels), &[], Some(&other));
+            assert_eq!(shared.lock().screen.cursor.as_ref(), Some(&other));
+            drop(viewer);
+        })
+        .await;
+}
+
 /// Encodes nothing: only the owner's client would see its frames.
 struct StubEncoder(VideoCodec);
 

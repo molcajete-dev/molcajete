@@ -57,8 +57,9 @@ use rayon::prelude::*;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tracing::{debug, info, trace, warn};
 
-use crate::display::Display;
 use crate::display::encode::{Region, ZstdEncoder};
+use crate::display::{Display, Rect as ScreenRect};
+use crate::share::{Frame as SharedFrame, Setup, Shared};
 use crate::video::PipelineDecoder;
 
 /// Codecs of the pipeline, as metric labels and indexes into the counts.
@@ -488,6 +489,10 @@ struct PassthroughState {
     rfx_msg: RfxMessageDecoder,
     rfx_tile: RfxTileDecoder,
     zstd: Option<ZstdEncoder>,
+    /// Decodes the same messages on the side for the users who joined the
+    /// connection, while the owner's client keeps getting the server's own
+    /// stream.
+    sidecar: Option<SidecarHandle>,
 }
 
 impl PassthroughState {
@@ -509,6 +514,7 @@ impl PassthroughState {
             rfx_msg: RfxMessageDecoder::new(),
             rfx_tile: RfxTileDecoder::new(),
             zstd: ZstdEncoder::new().ok(),
+            sidecar: None,
         }
     }
 
@@ -1094,8 +1100,253 @@ impl PassthroughState {
         self.clearcodec = None;
         self.planar = BitmapStreamDecoder::default();
         self.progressive.clear();
+        // The side decoder starts over with the server's new capabilities
+        // as well.
+        if let Some(sidecar) = &self.sidecar {
+            let _ = sidecar.tx.try_send(SidecarMsg::Reset);
+        }
         Some(vec![Box::new(advertise) as DvcMessage])
     }
+
+    /// Hands the decompressed messages of the channel to the side decoder.
+    /// Returns `false` when it cannot keep up or failed, in which case it is
+    /// gone.
+    fn feed_sidecar(&mut self, channel_id: u32, decompressed: &[u8]) -> bool {
+        let Some(sidecar) = &self.sidecar else {
+            return true;
+        };
+        let sent = !sidecar.failed.load(Ordering::Acquire)
+            && sidecar
+                .tx
+                .try_send(SidecarMsg::Data {
+                    channel_id,
+                    decompressed: decompressed.to_vec(),
+                })
+                .is_ok();
+        if !sent {
+            warn!("the EGFX side decoder failed or fell behind; dropping it");
+            self.sidecar = None;
+        }
+        sent
+    }
+}
+
+/// Messages queued for the side decoder before it counts as fallen behind.
+const SIDECAR_QUEUE: usize = 128;
+
+enum SidecarMsg {
+    /// A channel message after ZGFX decompression.
+    Data {
+        channel_id: u32,
+        decompressed: Vec<u8>,
+    },
+    /// The channel starts a capability exchange again.
+    Reset,
+}
+
+/// Keeps no count and no pixels: the pictures a side decoder makes are for
+/// the users who joined, and what the channel counts it counts once, in
+/// passthrough.
+struct SidecarEvents;
+
+impl GraphicsPipelineHandler for SidecarEvents {}
+
+/// A thread that decodes every message of a passthrough channel with a
+/// [`GraphicsPipelineClient`] of its own and gives the pictures to the
+/// users who joined ([`Shared::publish_screen`]). Its replies go nowhere:
+/// the server is answered by passthrough. Dropping the handle ends the
+/// thread.
+struct SidecarHandle {
+    tx: mpsc::SyncSender<SidecarMsg>,
+    failed: Arc<AtomicBool>,
+}
+
+impl SidecarHandle {
+    /// `output_size`: the size of the output the channel has, for a server
+    /// that confirms a protocol reset without sending it again.
+    fn spawn(
+        channel_id: u32,
+        decoder: PipelineDecoder,
+        share: Arc<Shared>,
+        setup: Setup,
+        output_size: Option<(u32, u32)>,
+    ) -> Option<Self> {
+        let mut client =
+            GraphicsPipelineClient::new(Box::new(SidecarEvents), Some(decoder.decoder));
+        if let Some(executor) = progressive_tile_executor() {
+            client = client.with_progressive_tile_executor(executor);
+        }
+        let _ = client.start(channel_id);
+        if let Some((width, height)) = output_size {
+            prime_server_decode_reset_graphics(&mut client, channel_id, width, height);
+        }
+        let (tx, rx) = mpsc::sync_channel(SIDECAR_QUEUE);
+        let failed = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let failed = Arc::clone(&failed);
+            let span = tracing::Span::current();
+            move || {
+                span.in_scope(|| sidecar_worker(client, &rx, &failed, &share, setup, output_size));
+            }
+        };
+        match std::thread::Builder::new()
+            .name("rdp-gfx-sidecar".into())
+            .spawn(worker)
+        {
+            Ok(_) => Some(Self { tx, failed }),
+            Err(err) => {
+                warn!(error = %err, "cannot start the EGFX side decoder's thread");
+                None
+            }
+        }
+    }
+}
+
+/// The picture the side decoder keeps, as large as the server's output.
+#[derive(Default)]
+struct Canvas {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+impl Canvas {
+    /// Takes the size of the output; what was drawn is lost with a new one.
+    fn resize(&mut self, (width, height): (u32, u32)) {
+        if width == 0 || height == 0 || width > MAX_OUTPUT_DIM || height > MAX_OUTPUT_DIM {
+            return;
+        }
+        if (width, height) != (self.width, self.height) {
+            (self.width, self.height) = (width, height);
+            self.pixels = vec![0u8; width as usize * height as usize * 4];
+        }
+    }
+}
+
+/// The side decoder's thread.
+fn sidecar_worker(
+    mut client: GraphicsPipelineClient,
+    messages: &mpsc::Receiver<SidecarMsg>,
+    failed: &AtomicBool,
+    share: &Shared,
+    setup: Setup,
+    output_size: Option<(u32, u32)>,
+) {
+    let mut canvas = Canvas::default();
+    if let Some(size) = output_size {
+        canvas.resize(size);
+    }
+    let mut dirty: Vec<ScreenRect> = Vec::new();
+    let mut awaiting_confirm = true;
+    for message in messages {
+        let (channel_id, result) = match message {
+            SidecarMsg::Reset => {
+                // Clears what the client has; nothing is drawn until the
+                // server confirms.
+                let _ = client.request_protocol_reset();
+                awaiting_confirm = true;
+                continue;
+            }
+            SidecarMsg::Data {
+                channel_id,
+                decompressed,
+            } => {
+                let result = if awaiting_confirm {
+                    forward_after_reset(
+                        &mut client,
+                        &mut awaiting_confirm,
+                        channel_id,
+                        &decompressed,
+                    )
+                } else {
+                    client.process(channel_id, &zgfx::wrap_uncompressed(&decompressed))
+                };
+                (channel_id, result)
+            }
+        };
+        if let Err(err) = result {
+            warn!(error = %err, channel_id, "the EGFX side decoder failed");
+            failed.store(true, Ordering::Release);
+            return;
+        }
+        if let Some((w, h)) = client.take_output_reset() {
+            canvas.resize((u32::from(w), u32::from(h)));
+        }
+        let updates = client.drain_output();
+        if updates.is_empty() || canvas.width == 0 {
+            continue;
+        }
+        let (width, height) = (canvas.width, canvas.height);
+        dirty.clear();
+        for update in &updates {
+            let region = &update.region;
+            if region.left >= region.right || region.top >= region.bottom {
+                continue;
+            }
+            let (left, top) = (u32::from(region.left), u32::from(region.top));
+            let right = u32::from(region.right).min(width);
+            let bottom = u32::from(region.bottom).min(height);
+            if left >= right || top >= bottom {
+                continue;
+            }
+            let source_row = usize::from(region.right - region.left) * 4;
+            let row = (right - left) as usize * 4;
+            for y in top..bottom {
+                let from = (y - top) as usize * source_row;
+                let to = (y as usize * width as usize + left as usize) * 4;
+                if let Some(source) = update.data.get(from..from + row) {
+                    canvas.pixels[to..to + row].copy_from_slice(source);
+                }
+            }
+            dirty.push(ScreenRect::new(left, top, right - left, bottom - top));
+        }
+        if !dirty.is_empty() && share.has_viewers() {
+            share.publish_screen(
+                setup,
+                SharedFrame {
+                    width,
+                    height,
+                    pixels: &canvas.pixels,
+                },
+                &dirty,
+            );
+        }
+    }
+}
+
+/// Hands what follows a protocol reset to `client`: from the server's
+/// confirmation on, and the output size it sends before it. A client that
+/// is told to start over ignores everything else until then.
+fn forward_after_reset(
+    client: &mut GraphicsPipelineClient,
+    awaiting_confirm: &mut bool,
+    channel_id: u32,
+    decompressed: &[u8],
+) -> PduResult<Vec<DvcMessage>> {
+    let mut cursor = ReadCursor::new(decompressed);
+    while !cursor.is_empty() {
+        let at = cursor.pos();
+        let pdu: GfxPdu = decode_cursor(&mut cursor).map_err(|e| decode_err!(e))?;
+        match pdu {
+            GfxPdu::CapabilitiesConfirm(_) => {
+                *awaiting_confirm = false;
+                let wrapped = zgfx::wrap_uncompressed(&decompressed[at..]);
+                return client.process(channel_id, &wrapped);
+            }
+            GfxPdu::ResetGraphics(reset)
+                if reset.width > 0
+                    && reset.height > 0
+                    && reset.width <= MAX_OUTPUT_DIM
+                    && reset.height <= MAX_OUTPUT_DIM =>
+            {
+                if let Ok(bytes) = encode_pdus(&[GfxPdu::ResetGraphics(reset)]) {
+                    let _ = client.process(channel_id, &zgfx::wrap_uncompressed(&bytes));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(Vec::new())
 }
 
 enum PipelineMode {
@@ -1206,8 +1457,10 @@ impl Pipeline {
     }
 
     fn close(&mut self, channel_id: u32) {
-        if let PipelineMode::ServerDecode(state) = &mut self.mode {
-            state.client.close(channel_id);
+        match &mut self.mode {
+            PipelineMode::ServerDecode(state) => state.client.close(channel_id),
+            PipelineMode::Passthrough(state) => state.sidecar = None,
+            PipelineMode::Negotiating => {}
         }
     }
 
@@ -1226,7 +1479,7 @@ impl Pipeline {
 
         let replies = match &mut self.mode {
             PipelineMode::Negotiating => self.process_negotiating(channel_id)?,
-            PipelineMode::Passthrough(_) => self.process_passthrough()?,
+            PipelineMode::Passthrough(_) => self.process_passthrough(channel_id)?,
             PipelineMode::ServerDecode(_) => self.process_server_decode(channel_id)?,
         };
 
@@ -1273,10 +1526,75 @@ impl Pipeline {
         }
     }
 
-    fn process_passthrough(&mut self) -> PduResult<Vec<DvcMessage>> {
+    fn process_passthrough(&mut self, channel_id: u32) -> PduResult<Vec<DvcMessage>> {
+        if let PipelineMode::Passthrough(state) = &mut self.mode
+            && !state.feed_sidecar(channel_id, &self.decompressed)
+            && let Some((replies, transition)) = self.switch_to_server_decode(channel_id, None)
+        {
+            // The users who joined cannot be served on the side: the server
+            // decodes for everyone, as before the side decoder.
+            self.pending_transition = transition;
+            return Ok(replies);
+        }
         let pdus = decode_all_pdus(&self.decompressed)?;
         self.dispatch_passthrough_pdus(pdus.into_iter())?;
         Ok(Vec::new())
+    }
+
+    /// Starts decoding on the side for the users who joined while the owner
+    /// stays in passthrough: a protocol reset gives the side decoder the
+    /// stream from its start. A channel that cannot do it (no reset before
+    /// V10.3, no H.264 decoder) goes to server-side decoding like before.
+    fn start_sidecar(
+        &mut self,
+        channel_id: u32,
+        share: Arc<Shared>,
+        setup: Setup,
+        fallback_output_size: Option<(u32, u32)>,
+    ) -> Option<(Vec<DvcMessage>, Option<PassthroughTransition>)> {
+        let decoder = crate::video::h264_decoder();
+        self.start_sidecar_with(channel_id, share, setup, fallback_output_size, decoder)
+    }
+
+    fn start_sidecar_with(
+        &mut self,
+        channel_id: u32,
+        share: Arc<Shared>,
+        setup: Setup,
+        fallback_output_size: Option<(u32, u32)>,
+        decoder: Option<PipelineDecoder>,
+    ) -> Option<(Vec<DvcMessage>, Option<PassthroughTransition>)> {
+        let PipelineMode::Passthrough(state) = &mut self.mode else {
+            return None;
+        };
+        if state.sidecar.is_some() {
+            return None;
+        }
+        let output_size = state.last_output_size.or(fallback_output_size);
+        let handle = if supports_protocol_reset(&state.negotiated_caps) {
+            decoder.and_then(|decoder| {
+                SidecarHandle::spawn(channel_id, decoder, share, setup, output_size)
+            })
+        } else {
+            None
+        };
+        let Some(handle) = handle else {
+            return self.switch_to_server_decode(channel_id, fallback_output_size);
+        };
+        state.sidecar = Some(handle);
+        if state.resetting {
+            // The reset under way serves the side decoder too.
+            return None;
+        }
+        let replies = state.prepare_protocol_reset().unwrap_or_default();
+        Some((replies, None))
+    }
+
+    /// Ends the side decoder.
+    fn stop_sidecar(&mut self) {
+        if let PipelineMode::Passthrough(state) = &mut self.mode {
+            state.sidecar = None;
+        }
     }
 
     fn dispatch_passthrough_pdus(&mut self, pdus: impl Iterator<Item = GfxPdu>) -> PduResult<()> {
@@ -1299,32 +1617,12 @@ impl Pipeline {
         }
         // Waiting for CapabilitiesConfirm after a Passthrough -> ServerDecode reset:
         // scan until CapabilitiesConfirm, forward it and trailing PDUs.
-        let mut cursor = ReadCursor::new(self.decompressed.as_slice());
-        while !cursor.is_empty() {
-            let at = cursor.pos();
-            let pdu: GfxPdu = decode_cursor(&mut cursor).map_err(|e| decode_err!(e))?;
-            match pdu {
-                GfxPdu::CapabilitiesConfirm(_) => {
-                    state.awaiting_reset_confirm = false;
-                    let wrapped = zgfx::wrap_uncompressed(&self.decompressed[at..]);
-                    return state.client.process(channel_id, &wrapped);
-                }
-                GfxPdu::ResetGraphics(reset)
-                    if reset.width > 0
-                        && reset.height > 0
-                        && reset.width <= MAX_OUTPUT_DIM
-                        && reset.height <= MAX_OUTPUT_DIM =>
-                {
-                    if let Ok(bytes) = encode_pdus(&[GfxPdu::ResetGraphics(reset)]) {
-                        let _ = state
-                            .client
-                            .process(channel_id, &zgfx::wrap_uncompressed(&bytes));
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(Vec::new())
+        forward_after_reset(
+            &mut state.client,
+            &mut state.awaiting_reset_confirm,
+            channel_id,
+            &self.decompressed,
+        )
     }
 
     pub(super) fn take_frames(&mut self) -> Option<Frames> {
@@ -1856,6 +2154,13 @@ enum Command {
     SwitchToPassthrough {
         channel_id: u32,
     },
+    StartSidecar {
+        channel_id: u32,
+        share: Arc<Shared>,
+        setup: Setup,
+        fallback_output_size: Option<(u32, u32)>,
+    },
+    StopSidecar,
 }
 
 /// The graphics pipeline's dynamic channel.
@@ -1942,6 +2247,33 @@ impl GraphicsChannel {
         }
     }
 
+    /// Has the channel decode on the side for the users who joined
+    /// `share`'s connection while the owner's client keeps the server's own
+    /// stream. The channel asks the server for a protocol reset, so that the
+    /// side decoder sees the stream from its start; the answer comes as the
+    /// replies of a [`Decoded`] and, if the channel cannot do it, as a
+    /// transition to server-side decoding.
+    pub fn start_sidecar(
+        &self,
+        share: Arc<Shared>,
+        setup: Setup,
+        fallback_output_size: Option<(u32, u32)>,
+    ) {
+        if let Some(channel_id) = self.channel_id {
+            let _ = self.jobs.send(Command::StartSidecar {
+                channel_id,
+                share,
+                setup,
+                fallback_output_size,
+            });
+        }
+    }
+
+    /// Ends the side decoder. The owner's stream goes on undisturbed.
+    pub fn stop_sidecar(&self) {
+        let _ = self.jobs.send(Command::StopSidecar);
+    }
+
     fn pipeline(&self) -> std::sync::MutexGuard<'_, Pipeline> {
         self.pipeline.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -2017,6 +2349,35 @@ fn decode_messages(
                     transition: Some(transition),
                     decoded_at: Instant::now(),
                 }
+            }
+            Command::StartSidecar {
+                channel_id,
+                share,
+                setup,
+                fallback_output_size,
+            } => {
+                let mut pipeline = pipeline.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some((replies, transition)) =
+                    pipeline.start_sidecar(channel_id, share, setup, fallback_output_size)
+                else {
+                    continue;
+                };
+                Decoded {
+                    channel_id,
+                    replies: Ok(replies),
+                    frame_acks: Vec::new(),
+                    frames: None,
+                    passthrough: Vec::new(),
+                    transition,
+                    decoded_at: Instant::now(),
+                }
+            }
+            Command::StopSidecar => {
+                pipeline
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .stop_sidecar();
+                continue;
             }
             Command::Message(Job {
                 channel_id,
@@ -3618,5 +3979,281 @@ mod tests {
         if prev_pool {
             assert!(progressive_tile_executor().is_some());
         }
+    }
+
+    // --- Decoding on the side for the users who joined ---
+
+    /// Decodes nothing: the tests paint with uncompressed commands.
+    struct NoH264;
+
+    impl ironrdp_egfx::decode::H264Decoder for NoH264 {
+        fn decode(
+            &mut self,
+            _data: &[u8],
+        ) -> ironrdp_egfx::decode::DecoderResult<ironrdp_egfx::decode::DecodedFrame> {
+            Err(ironrdp_egfx::decode::DecoderError::msg("no H.264 in tests"))
+        }
+    }
+
+    fn no_h264() -> Option<PipelineDecoder> {
+        Some(PipelineDecoder {
+            name: "none",
+            decoder: Box::new(NoH264),
+        })
+    }
+
+    fn shared_setup() -> Setup {
+        Setup {
+            pacing: crate::display::Pacing::DESKTOP,
+            lossless: true,
+            video: false,
+        }
+    }
+
+    /// A passthrough channel that has shown its first frame.
+    fn passthrough_pipeline() -> Pipeline {
+        let mut channel = Pipeline::new(None, true);
+        channel.start(CHANNEL).expect("start");
+        channel
+            .process(CHANNEL, &confirmed_frame(1, true, [1, 2, 3]))
+            .expect("process");
+        assert_eq!(channel.take_passthrough().0.len(), 1);
+        assert_eq!(
+            channel.take_transition(),
+            Some(PassthroughTransition::Active)
+        );
+        channel
+    }
+
+    /// One frame of an uncompressed picture, as a channel message.
+    fn plain_frame(frame_id: u32, color: [u8; 3]) -> Vec<u8> {
+        let pdus = [
+            start_frame(frame_id),
+            paint(rect(0, 0, 8, 8), color),
+            GfxPdu::EndFrame(EndFramePdu { frame_id }),
+        ];
+        let bytes: Vec<u8> = pdus.iter().flat_map(|p| encode_vec(p).unwrap()).collect();
+        zgfx::wrap_uncompressed(&bytes)
+    }
+
+    /// Waits for the side decoder's thread to have given the shared screen
+    /// this pixel.
+    fn wait_for_shared_pixel(shared: &Shared, (x, y): (u32, u32), expected: [u8; 3]) {
+        for _ in 0..500 {
+            let (width, _, pixels) = shared.screen_for_test();
+            if width > 0 {
+                let at = ((y * width + x) * 4) as usize;
+                if pixels[at..at + 3] == expected {
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the shared screen never showed {expected:?} at ({x}, {y})");
+    }
+
+    fn only_advertisement(replies: Vec<DvcMessage>) {
+        let replies = decode(replies);
+        assert!(
+            matches!(replies.as_slice(), [GfxPdu::CapabilitiesAdvertise(_)]),
+            "{replies:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn passthrough_sidecar_decodes_for_viewers_while_keeping_passthrough_active() {
+        let owner = crate::share::Owner::register("$gfx-sidecar-decodes", "rdp", &[]);
+        owner
+            .run(async {
+                let shared = crate::share::current().expect("owner's connection");
+                let _viewer = shared.join_for_test();
+                let mut channel = passthrough_pipeline();
+
+                let (replies, transition) = channel
+                    .start_sidecar_with(
+                        CHANNEL,
+                        shared.clone(),
+                        shared_setup(),
+                        Some((64, 48)),
+                        no_h264(),
+                    )
+                    .expect("started");
+                assert_eq!(transition, None);
+                only_advertisement(replies);
+
+                // The server confirms without an output size of its own: the
+                // side decoder has the one it was given.
+                channel
+                    .process(CHANNEL, &confirmed_frame(2, false, [9, 8, 7]))
+                    .expect("process");
+                let (frames, acks) = channel.take_passthrough();
+                assert_eq!((frames.len(), acks.len()), (1, 1));
+                assert_eq!(
+                    channel.take_transition(),
+                    Some(PassthroughTransition::Active)
+                );
+                wait_for_shared_pixel(&shared, (4, 4), [9, 8, 7]);
+                let (width, height, _) = shared.screen_for_test();
+                assert_eq!((width, height), (64, 48));
+
+                // Ending it leaves the owner's stream as it is: no reset, no
+                // transition.
+                channel.stop_sidecar();
+                channel
+                    .process(CHANNEL, &plain_frame(3, [5, 5, 5]))
+                    .expect("process");
+                assert_eq!(channel.take_passthrough().0.len(), 1);
+                assert_eq!(channel.take_transition(), None);
+                assert!(matches!(channel.mode, PipelineMode::Passthrough(_)));
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn passthrough_sidecar_falls_back_without_protocol_reset_or_decoder() {
+        let owner = crate::share::Owner::register("$gfx-sidecar-fallback", "rdp", &[]);
+        owner
+            .run(async {
+                let shared = crate::share::current().expect("owner's connection");
+
+                // No H.264 decoder to decode with.
+                let mut channel = passthrough_pipeline();
+                let (replies, transition) = channel
+                    .start_sidecar_with(
+                        CHANNEL,
+                        shared.clone(),
+                        shared_setup(),
+                        Some((64, 48)),
+                        None,
+                    )
+                    .expect("falls back");
+                only_advertisement(replies);
+                assert_eq!(
+                    transition,
+                    Some(PassthroughTransition::ServerDecode {
+                        needs_redraw: false
+                    })
+                );
+                assert!(matches!(channel.mode, PipelineMode::ServerDecode(_)));
+
+                // A server whose version has no protocol reset.
+                let mut channel = Pipeline::new(None, true);
+                channel.start(CHANNEL).expect("start");
+                let pdus = [
+                    GfxPdu::CapabilitiesConfirm(CapabilitiesConfirmPdu::from_typed(
+                        &CapabilitySet::V10_2 {
+                            flags: CapabilitiesV10Flags::SMALL_CACHE,
+                        },
+                    )),
+                    GfxPdu::ResetGraphics(ResetGraphicsPdu {
+                        width: 64,
+                        height: 48,
+                        monitors: Vec::new(),
+                    }),
+                    GfxPdu::CreateSurface(CreateSurfacePdu {
+                        surface_id: SURFACE,
+                        width: 64,
+                        height: 48,
+                        pixel_format: PixelFormat::XRgb,
+                    }),
+                ];
+                let bytes: Vec<u8> = pdus.iter().flat_map(|p| encode_vec(p).unwrap()).collect();
+                channel
+                    .process(CHANNEL, &zgfx::wrap_uncompressed(&bytes))
+                    .expect("process");
+                assert_eq!(
+                    channel.take_transition(),
+                    Some(PassthroughTransition::Active)
+                );
+                let (_, transition) = channel
+                    .start_sidecar_with(CHANNEL, shared, shared_setup(), Some((64, 48)), no_h264())
+                    .expect("falls back");
+                assert_eq!(
+                    transition,
+                    Some(PassthroughTransition::ServerDecode { needs_redraw: true })
+                );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn passthrough_sidecar_resyncs_on_protocol_reset() {
+        let owner = crate::share::Owner::register("$gfx-sidecar-reset", "rdp", &[]);
+        owner
+            .run(async {
+                let shared = crate::share::current().expect("owner's connection");
+                let _viewer = shared.join_for_test();
+                let mut channel = passthrough_pipeline();
+                channel
+                    .start_sidecar_with(
+                        CHANNEL,
+                        shared.clone(),
+                        shared_setup(),
+                        Some((64, 48)),
+                        no_h264(),
+                    )
+                    .expect("started");
+                channel
+                    .process(CHANNEL, &confirmed_frame(2, false, [9, 8, 7]))
+                    .expect("process");
+                wait_for_shared_pixel(&shared, (4, 4), [9, 8, 7]);
+                assert_eq!(channel.take_passthrough().0.len(), 1);
+                channel.take_transition();
+
+                // The owner's client asks for everything again: the side
+                // decoder starts over with it.
+                let (replies, transition) =
+                    channel.request_protocol_reset(CHANNEL).expect("a reset");
+                assert_eq!(transition, None);
+                only_advertisement(replies);
+                channel
+                    .process(CHANNEL, &confirmed_frame(3, true, [50, 60, 70]))
+                    .expect("process");
+                assert_eq!(channel.take_passthrough().0.len(), 1);
+                assert_eq!(
+                    channel.take_transition(),
+                    Some(PassthroughTransition::Active)
+                );
+                wait_for_shared_pixel(&shared, (4, 4), [50, 60, 70]);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn passthrough_sidecar_falls_back_on_sidecar_failure() {
+        let owner = crate::share::Owner::register("$gfx-sidecar-failure", "rdp", &[]);
+        owner
+            .run(async {
+                let shared = crate::share::current().expect("owner's connection");
+                let _viewer = shared.join_for_test();
+                let mut channel = passthrough_pipeline();
+                channel
+                    .start_sidecar_with(CHANNEL, shared, shared_setup(), Some((64, 48)), no_h264())
+                    .expect("started");
+                let PipelineMode::Passthrough(state) = &channel.mode else {
+                    panic!("passthrough");
+                };
+                state
+                    .sidecar
+                    .as_ref()
+                    .expect("a side decoder")
+                    .failed
+                    .store(true, Ordering::Release);
+
+                // The next message finds it failed: the server decodes for
+                // everyone from there.
+                let replies = channel
+                    .process(CHANNEL, &plain_frame(2, [1, 1, 1]))
+                    .expect("process");
+                only_advertisement(replies);
+                assert_eq!(
+                    channel.take_transition(),
+                    Some(PassthroughTransition::ServerDecode {
+                        needs_redraw: false
+                    })
+                );
+                assert!(matches!(channel.mode, PipelineMode::ServerDecode(_)));
+            })
+            .await;
     }
 }
