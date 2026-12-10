@@ -17,7 +17,7 @@ use std::sync::{Arc, RwLock};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use tracing::{info, warn};
 
-use super::encode::ZstdEncoder;
+use super::encode::{EncodeScratch, ZstdEncoder, shrink_if_oversized};
 
 struct CachedPool {
     threads: usize,
@@ -106,19 +106,37 @@ pub(crate) fn shared() -> Option<Arc<ThreadPool>> {
     pool
 }
 
-thread_local! {
-    /// zstd image encoder of this thread, created on first use and reused
-    /// for every image (its context is several megabytes).
-    static ZSTD: RefCell<Option<ZstdEncoder>> = const { RefCell::new(None) };
+#[derive(Default)]
+struct ThreadEncoder {
+    rgba: Vec<u8>,
+    scratch: EncodeScratch,
+    zstd: Option<ZstdEncoder>,
 }
 
-/// Runs `f` with this thread's zstd image encoder, or returns `None` if
-/// none can be created.
-pub(super) fn with_zstd<T>(f: impl FnOnce(&mut ZstdEncoder) -> Option<T>) -> Option<T> {
-    ZSTD.with_borrow_mut(|encoder| {
-        if encoder.is_none() {
-            *encoder = ZstdEncoder::new().ok();
-        }
-        encoder.as_mut().and_then(f)
+thread_local! {
+    /// Per-thread encoding buffers and zstd encoder, created on first use and
+    /// reused across rectangles (`EncodeScratch` and the zstd context can be
+    /// several megabytes).
+    static ENCODER: RefCell<ThreadEncoder> = RefCell::new(ThreadEncoder::default());
+}
+
+/// Runs `f` with this thread's reusable RGBA extraction buffer, image encoding
+/// scratch buffers, and lazily initialized zstd encoder.
+pub(super) fn with_encoder<T>(
+    f: impl FnOnce(&mut Vec<u8>, &mut EncodeScratch, &mut Option<ZstdEncoder>) -> T,
+) -> T {
+    ENCODER.with_borrow_mut(|state| {
+        let out = f(&mut state.rgba, &mut state.scratch, &mut state.zstd);
+        shrink_if_oversized(&mut state.rgba);
+        state.scratch.shrink_if_oversized();
+        out
     })
+}
+
+/// Returns this thread's zstd encoder, initializing it on first use.
+pub(super) fn zstd_mut(slot: &mut Option<ZstdEncoder>) -> Option<&mut ZstdEncoder> {
+    if slot.is_none() {
+        *slot = ZstdEncoder::new().ok();
+    }
+    slot.as_mut()
 }

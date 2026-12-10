@@ -1326,3 +1326,28 @@ fn oversized_single_rectangles_split_into_strips() {
     assert_eq!(out, sent);
     assert_eq!(parallel_client.pixels, parallel.pixels);
 }
+
+#[test]
+fn extract_region_borrows_full_rows_and_reuses_scratch_for_subrects() {
+    let width = 320u32;
+    let height = 200u32;
+    let buf: Vec<u8> = (0..(width * height * 4) as usize)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    let mut scratch = Vec::new();
+
+    let full = extract_region(&buf, width, &Rect::new(0, 10, width, 40), &mut scratch);
+    let start = 10 * width as usize * 4;
+    assert_eq!(full.rgba.as_ptr(), buf[start..].as_ptr());
+    assert_eq!(scratch.capacity(), 0);
+
+    let sub1 = extract_region(&buf, width, &Rect::new(16, 20, 128, 64), &mut scratch);
+    assert_eq!(sub1.rgba.len(), 128 * 64 * 4);
+    let scratch_ptr = scratch.as_ptr();
+    let scratch_cap = scratch.capacity();
+
+    let sub2 = extract_region(&buf, width, &Rect::new(32, 40, 64, 32), &mut scratch);
+    assert_eq!(sub2.rgba.len(), 64 * 32 * 4);
+    assert_eq!(scratch.as_ptr(), scratch_ptr);
+    assert_eq!(scratch.capacity(), scratch_cap);
+}
