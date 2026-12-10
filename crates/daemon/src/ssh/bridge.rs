@@ -19,7 +19,7 @@ use super::client::{Outgoing, PtySize};
 use super::keys::{self, KeyOptions, Modifiers};
 use super::link::{self, Link};
 use super::mouse::{self, MouseAction};
-use super::render::{Pointer, Renderer};
+use super::render::{Pointer, Renderer, TextCursor};
 use super::settings::{self, Settings};
 use super::terminal::{Size, Terminal};
 use crate::display::Display;
@@ -94,6 +94,8 @@ pub struct Bridge {
     /// The title the remote side set, if any (sent again to a client that
     /// attaches later).
     title: Option<String>,
+    /// Where the text cursor is, as last told to the client.
+    text_cursor: Option<TextCursor>,
 }
 
 impl Bridge {
@@ -121,6 +123,7 @@ impl Bridge {
             resized: false,
             files,
             title: None,
+            text_cursor: None,
         };
         bridge.renderer.invalidate(size);
         bridge.set_pointer(PointerKind::Text);
@@ -291,6 +294,12 @@ impl Bridge {
             &mut self.display,
             &mut self.writer,
         );
+        // The client shows what a local IME composes at the text cursor.
+        let text_cursor = renderer.text_cursor(terminal.term());
+        if self.text_cursor != Some(text_cursor) {
+            self.text_cursor = Some(text_cursor);
+            *writer.buffer() += &text_cursor.instruction();
+        }
         let (rows, stats) = tokio::task::block_in_place(|| {
             let rows = renderer.render(terminal.term(), display);
             (rows, display.flush(writer.buffer()))
@@ -436,6 +445,8 @@ impl Bridge {
         self.mouse.link = None;
         self.mouse.cell = None;
         self.renderer.set_link(None);
+        // Nor where the text cursor is.
+        self.text_cursor = None;
         self.resize(info.width, info.height);
         self.resized = true;
         self.mark_dirty();

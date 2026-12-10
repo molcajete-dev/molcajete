@@ -57,11 +57,20 @@ async function open(mode) {
     const keyIns = /3\.key,\d+\.(\d+),1\.([01]);/g;
     const mouseIns = /5\.mouse,\d+\.\d+,\d+\.\d+,\d+\.(\d+);/g;
     // Main-thread mode: `key` instructions on the tunnel.
+    // Worker mode: the worker, to hand it what the server says.
+    window.Worker = class extends Worker {
+      constructor(...args) {
+        super(...args);
+        window.worker = this;
+      }
+    };
     window.WebSocket = class {
       static OPEN = 1;
       readyState = 0;
       bufferedAmount = 0;
       constructor() {
+        // What the test has the server say arrives here (`receive`).
+        window.socket = this;
         setTimeout(() => {
           this.readyState = 1;
           this.onopen?.(new Event("open"));
@@ -103,7 +112,7 @@ window.ready = true;
   static OPEN = 1;
   readyState = 0;
   bufferedAmount = 0;
-  constructor() { setTimeout(() => { this.readyState = 1; this.onopen?.(new Event("open")); }, 0); }
+  constructor() { self.socket = this; setTimeout(() => { this.readyState = 1; this.onopen?.(new Event("open")); }, 0); }
   send(data) {
     for (const [, keysym, pressed] of data.matchAll(/3\\.key,\\d+\\.(\\d+),1\\.([01]);/g))
       self.postMessage({ type: "event", event: "test-key", detail: keysym + (pressed === "1" ? " down" : " up") });
@@ -112,6 +121,12 @@ window.ready = true;
   }
   close() {}
 };
+// What the test has the server say; the worker's own handler does not see it.
+self.addEventListener("message", (e) => {
+  if (e.data.type !== "test-receive") return;
+  e.stopImmediatePropagation();
+  self.socket.onmessage?.(new MessageEvent("message", { data: e.data.data }));
+});
 ${source}`,
       });
     }
@@ -156,11 +171,20 @@ ${source}`,
     await key("rawKeyDown", keyValue, code, modifiers);
     await key("keyUp", keyValue, code, modifiers);
   };
-  return { page, cdp, sent, key, compose, press };
+  /** Has the server send `instructions` (each a list of elements). */
+  const receive = async (...instructions) => {
+    const data = instructions.map((ins) => `${ins.map((e) => `${[...String(e)].length}.${e}`).join(",")};`).join("");
+    await page.evaluate((data) => {
+      if (window.worker) window.worker.postMessage({ type: "test-receive", data });
+      else window.socket.onmessage?.(new MessageEvent("message", { data }));
+    }, data);
+    await page.waitForTimeout(100);
+  };
+  return { page, cdp, sent, key, compose, press, receive };
 }
 
 for (const mode of ["worker", "main"]) {
-  const { page, cdp, sent, key, compose, press } = await open(mode);
+  const { page, cdp, sent, key, compose, press, receive } = await open(mode);
   const remote = (enabled) => page.evaluate((e) => window.session.set_remote_composition(e), enabled);
 
   // Local composition (the default): nothing until a syllable is finished.
@@ -625,6 +649,93 @@ for (const mode of ["worker", "main"]) {
     clicks(WHEEL_DOWN, 1),
     `${mode}: four moves of 15 px add up to one click`,
   );
+
+  // A terminal says where its text cursor is, and what the local IME is
+  // composing shows there until the composition ends: a cell of 8×16 at
+  // (80, 160) of a display of 400×400 shown at half its size.
+  const box = (selector) =>
+    page.evaluate((selector) => {
+      const element = document.querySelector(selector);
+      const container = document.getElementById("c").getBoundingClientRect();
+      const rect = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      return {
+        shown: style.display !== "none",
+        text: element.textContent,
+        left: rect.left - container.left,
+        top: rect.top - container.top,
+        height: rect.height,
+        color: style.color,
+        background: style.backgroundColor,
+      };
+    }, selector);
+  const preedit = () => box(".guac-preedit");
+  const sink = async () => {
+    const { left, top, height } = await box(".guac-input-sink");
+    return { left, top, height };
+  };
+  await page.evaluate(() => window.session.focus());
+  assert.deepEqual(await sent(() => compose("KeyG", "ㅎ")), []);
+  assert.equal((await preedit()).shown, false, `${mode}: no composition shows without a text cursor`);
+  assert.deepEqual(await sent(() => cdp.send("Input.insertText", { text: "ㅎ" })), tap(hangul("ㅎ")));
+
+  await receive(
+    ["size", 0, 400, 400],
+    ["text-cursor", 1, 80, 160, 8, 16, "e5e5e5", "102030"],
+    ["sync", 1, 1],
+  );
+  assert.deepEqual(await sink(), { left: 40, top: 80, height: 8 }, `${mode}: the input sink is at the text cursor`);
+  assert.equal((await preedit()).shown, false);
+  assert.deepEqual(await sent(() => compose("KeyG", "ㅎ")), [], `${mode}: ㅎ is still composed locally`);
+  assert.deepEqual(
+    await preedit(),
+    { shown: true, text: "ㅎ", left: 40, top: 80, height: 8, color: "rgb(229, 229, 229)", background: "rgb(16, 32, 48)" },
+    `${mode}: ㅎ shows at the text cursor`,
+  );
+  assert.deepEqual(await sent(() => compose("KeyK", "하")), []);
+  assert.equal((await preedit()).text, "하", `${mode}: the composition shown follows the IME`);
+  assert.deepEqual(
+    await sent(() => cdp.send("Input.insertText", { text: "하" })),
+    tap(hangul("하")),
+    `${mode}: 하 is typed once`,
+  );
+  assert.deepEqual(
+    { shown: (await preedit()).shown, text: (await preedit()).text },
+    { shown: false, text: "" },
+    `${mode}: nothing shows once the composition ended`,
+  );
+
+  // The cursor moved with the text typed; the next composition shows there.
+  await receive(["text-cursor", 1, 96, 160, 8, 16, "e5e5e5", "102030"], ["sync", 2, 1]);
+  await compose("KeyR", "ㄱ");
+  assert.deepEqual(
+    { text: (await preedit()).text, left: (await preedit()).left },
+    { text: "ㄱ", left: 48 },
+    `${mode}: the composition shows where the cursor moved`,
+  );
+  // A click ends the composition, and what showed goes with it.
+  await page.mouse.move(100, 100);
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.waitForTimeout(100);
+  assert.equal((await preedit()).shown, false, `${mode}: a click ends what shows`);
+
+  // The history scrolled the cursor out of view: nothing shows, and the
+  // sink is back in its corner.
+  await compose("KeyS", "ㄴ");
+  assert.equal((await preedit()).shown, true);
+  await receive(["text-cursor", 0, 96, 0, 8, 16, "e5e5e5", "102030"], ["sync", 3, 1]);
+  assert.equal((await preedit()).shown, false, `${mode}: nothing shows for a cursor out of view`);
+  assert.deepEqual(await sink(), { left: 0, top: 0, height: 1 });
+  assert.deepEqual(await sent(() => cdp.send("Input.insertText", { text: "ㄴ" })), tap(hangul("ㄴ")));
+
+  // Remote composition takes the keys themselves; nothing is composed here.
+  await receive(["text-cursor", 1, 96, 160, 8, 16, "e5e5e5", "102030"], ["sync", 4, 1]);
+  await compose("KeyR", "ㄱ");
+  assert.equal((await preedit()).shown, true);
+  await remote(true);
+  assert.equal((await preedit()).shown, false, `${mode}: remote composition shows nothing`);
+  await remote(false);
 
   console.log(`ok - ${mode} mode`);
   await page.close();

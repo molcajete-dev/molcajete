@@ -358,6 +358,20 @@ pub enum ServerInstruction<'a> {
     /// End of a frame. `frames` is the number of logical frames combined.
     /// `apply_time`: the server asks for the time the frame took to apply
     /// (molcajete extension, [`crate::apply_time`]).
+    /// Where the terminal's text cursor is (molcajeted, SSH), so that the
+    /// client can show what a local IME is composing there: the cursor's
+    /// cell in display pixels, whether it is in view (not scrolled out by
+    /// the history), and the terminal's default colours as `rrggbb`. Stock
+    /// guacd never sends it.
+    TextCursor {
+        visible: bool,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        foreground: &'a str,
+        background: &'a str,
+    },
     Sync {
         timestamp: i64,
         frames: u32,
@@ -706,6 +720,15 @@ impl<'a> ServerInstruction<'a> {
                 },
                 apply_time: crate::apply_time::is_request(d.s(2)),
             },
+            "text-cursor" => S::TextCursor {
+                visible: d.s(0) == "1",
+                x: d.i32(1)?,
+                y: d.i32(2)?,
+                width: d.i32(3)?,
+                height: d.i32(4)?,
+                foreground: d.s(5),
+                background: d.s(6),
+            },
             other => S::Unknown { opcode: other },
         })
     }
@@ -852,6 +875,42 @@ mod tests {
             ServerInstruction::decode(&&cleared).unwrap(),
             ServerInstruction::Selection { active: false }
         );
+    }
+
+    #[test]
+    fn text_cursor() {
+        let ins = Instruction::new(
+            "text-cursor",
+            ["1", "80", "160", "8", "16", "e5e5e5", "000000"],
+        );
+        assert_eq!(
+            ServerInstruction::decode(&&ins).unwrap(),
+            ServerInstruction::TextCursor {
+                visible: true,
+                x: 80,
+                y: 160,
+                width: 8,
+                height: 16,
+                foreground: "e5e5e5",
+                background: "000000",
+            }
+        );
+        // A cell is needed; the colours are not.
+        let bare = Instruction::new("text-cursor", ["0", "0", "0", "8", "16"]);
+        assert_eq!(
+            ServerInstruction::decode(&&bare).unwrap(),
+            ServerInstruction::TextCursor {
+                visible: false,
+                x: 0,
+                y: 0,
+                width: 8,
+                height: 16,
+                foreground: "",
+                background: "",
+            }
+        );
+        let short = Instruction::new("text-cursor", ["1"]);
+        assert!(ServerInstruction::decode(&&short).is_err());
     }
 
     #[test]

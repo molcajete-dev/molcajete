@@ -20,6 +20,7 @@ use super::font::{CellMetrics, Fonts, Mask};
 use super::terminal::Size;
 use crate::display::Display;
 use crate::display::pointer::PointerImage;
+use molcajete_protocol::InstructionBuilder;
 
 /// How the text cursor is drawn over a cell (a block cursor is drawn by
 /// swapping the cell's colours instead).
@@ -67,6 +68,42 @@ impl CellView {
             width: 1,
             cursor: CursorMark::None,
         }
+    }
+}
+
+/// Where the text cursor is, for the client to show what a local IME is
+/// composing there (see [`TextCursor::instruction`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextCursor {
+    /// Whether the cursor's row is in view. Scrolling into the history
+    /// moves it down and out; an application hiding the cursor does not
+    /// count, since text typed still goes to where it is.
+    pub visible: bool,
+    /// The cursor's cell in display pixels.
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    /// The terminal's default colours.
+    pub foreground: Rgb,
+    pub background: Rgb,
+}
+
+impl TextCursor {
+    /// `text-cursor,<visible 0|1>,<x>,<y>,<width>,<height>,<fg>,<bg>;` with
+    /// the colours as `rrggbb`. Stock guacd never sends it, and clients that
+    /// do not know it ignore it.
+    pub fn instruction(&self) -> String {
+        let hex = |[r, g, b]: Rgb| format!("{r:02x}{g:02x}{b:02x}");
+        InstructionBuilder::new("text-cursor")
+            .arg(u8::from(self.visible))
+            .arg(self.x)
+            .arg(self.y)
+            .arg(self.width)
+            .arg(self.height)
+            .arg(hex(self.foreground))
+            .arg(hex(self.background))
+            .finish()
     }
 }
 
@@ -141,6 +178,30 @@ impl Renderer {
         self.size = size;
         self.shown = vec![None; size.cols * size.rows];
         self.margin = None;
+    }
+
+    /// Where the terminal's text cursor is on the display.
+    pub fn text_cursor<T: EventListener>(&self, term: &Term<T>) -> TextCursor {
+        let m = self.metrics();
+        let grid = term.grid();
+        let point = grid.cursor.point;
+        let row = point.line.0 + grid.display_offset() as i32;
+        let visible = (0..self.size.rows as i32).contains(&row);
+        let col = point.column.0.min(self.size.cols.saturating_sub(1));
+        let colors = term.colors();
+        TextCursor {
+            visible,
+            x: col as u32 * m.width,
+            y: if visible { row as u32 * m.height } else { 0 },
+            width: m.width,
+            height: m.height,
+            foreground: self
+                .scheme
+                .resolve(Color::Named(NamedColor::Foreground), colors),
+            background: self
+                .scheme
+                .resolve(Color::Named(NamedColor::Background), colors),
+        }
     }
 
     /// Draws everything that changed since the last call. Returns the
@@ -507,6 +568,42 @@ mod tests {
         assert_eq!(size, Size { cols, rows });
         renderer.invalidate(size);
         (renderer, Terminal::new(size, 10), display)
+    }
+
+    #[test]
+    fn text_cursor_follows_the_terminal() {
+        let (r, mut t, _) = setup(20, 5);
+        let m = r.metrics();
+        t.feed("ab\r\n한".as_bytes());
+        let cursor = r.text_cursor(t.term());
+        assert!(cursor.visible);
+        // After the wide character on the second row.
+        assert_eq!((cursor.x, cursor.y), (2 * m.width, m.height));
+        assert_eq!((cursor.width, cursor.height), (m.width, m.height));
+        assert_eq!(
+            cursor.instruction(),
+            InstructionBuilder::new("text-cursor")
+                .arg(1)
+                .arg(2 * m.width)
+                .arg(m.height)
+                .arg(m.width)
+                .arg(m.height)
+                .arg("999999")
+                .arg("000000")
+                .finish()
+        );
+
+        // An application hiding the cursor still takes text there.
+        t.feed(b"\x1b[?25l");
+        assert!(r.text_cursor(t.term()).visible);
+
+        // The history scrolls the cursor's row down and out of view.
+        t.feed(b"\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6");
+        assert_eq!(r.text_cursor(t.term()).y, 4 * m.height);
+        t.scroll(1);
+        assert!(!r.text_cursor(t.term()).visible);
+        t.scroll_to_bottom();
+        assert!(r.text_cursor(t.term()).visible);
     }
 
     #[test]
