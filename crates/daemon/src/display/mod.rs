@@ -767,6 +767,29 @@ impl Display {
         );
     }
 
+    /// The connection others may join, when this is its display.
+    pub(crate) fn share_handle(&self) -> Option<Arc<Shared>> {
+        self.share.clone()
+    }
+
+    /// How this display is set up, which the screens it shares follow.
+    pub(crate) fn share_setup(&self) -> Setup {
+        Setup {
+            pacing: self.clock.pacing(),
+            lossless: self.lossless,
+            video: self.video_support.is_some(),
+        }
+    }
+
+    /// Gives the users who joined the cursor this display shows, for a
+    /// screen that reaches them without it (see
+    /// [`Shared::publish_screen`]).
+    pub(crate) fn publish_cursor_to_viewers(&self) {
+        if let Some(share) = &self.share {
+            share.set_cursor(self.last_cursor.as_ref());
+        }
+    }
+
     /// Chooses how fast frames may follow each other. The default is
     /// [`Pacing::TERMINAL`], the more careful of the two.
     pub fn with_pacing(mut self, pacing: Pacing) -> Self {

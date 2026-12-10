@@ -145,6 +145,9 @@ pub struct Session<'a> {
     /// Completed passthrough `FrameAcknowledge` replies held back while
     /// `display.unacked_frames() > MAX_UNACKED_FRAMES`.
     held_gfx_acks: VecDeque<(u32, DvcMessage)>,
+    /// Whether the channel decodes on the side for the users who joined,
+    /// while passthrough goes on for this session's own client.
+    sidecar_active: bool,
 }
 
 /// The metrics of MS-RDPEGFX H.264 passthrough: the sessions it drives now,
@@ -305,6 +308,7 @@ impl<'a> Session<'a> {
             passthrough_return: PassthroughReturn::Idle,
             egfx_stream_open: false,
             held_gfx_acks: VecDeque::new(),
+            sidecar_active: false,
         }
     }
 
@@ -461,10 +465,7 @@ impl<'a> Session<'a> {
                     self.update_display_control();
                     // The last user who joined may have left.
                     self.update_display_suppression().await?;
-                    if self.passthrough_active && self.display.has_viewers() {
-                        self.fallback_passthrough_to_server_decode(false, "viewer joined")
-                            .await?;
-                    }
+                    self.sync_viewer_sidecar().await?;
                     self.return_to_passthrough();
                     if !self.display.is_detached()
                         && self
@@ -753,8 +754,54 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
+    /// Keeps the side decoder of the channel in step with the users who
+    /// joined the connection: started once the first of them has joined,
+    /// ended when the last has left. The owner's client keeps the server's
+    /// own stream meanwhile. A channel that has no way to decode on the side
+    /// goes to server-side decoding instead.
+    async fn sync_viewer_sidecar(&mut self) -> anyhow::Result<()> {
+        if !self.passthrough_active {
+            self.sidecar_active = false;
+            return Ok(());
+        }
+        let viewers = self.display.has_viewers();
+        if viewers && !self.sidecar_active {
+            let size = self.current_size();
+            let setup = self.display.share_setup();
+            let share = self.display.share_handle();
+            self.display.publish_cursor_to_viewers();
+            if let Some(share) = share
+                && let Some(mut channel) = self.stage.get_dvc_mut::<GraphicsChannel>()
+            {
+                channel
+                    .processor_mut()
+                    .start_sidecar(share, setup, Some(size));
+                self.sidecar_active = true;
+                info!("decoding EGFX on the side for the users who joined, passthrough goes on");
+            } else {
+                self.fallback_passthrough_to_server_decode(false, "viewer joined")
+                    .await?;
+            }
+        } else if !viewers && self.sidecar_active {
+            self.stop_sidecar();
+        }
+        Ok(())
+    }
+
+    fn stop_sidecar(&mut self) {
+        if !self.sidecar_active {
+            return;
+        }
+        self.sidecar_active = false;
+        if let Some(mut channel) = self.stage.get_dvc_mut::<GraphicsChannel>() {
+            channel.processor_mut().stop_sidecar();
+        }
+        info!("stopped decoding EGFX on the side, no user is joined any more");
+    }
+
     fn leave_passthrough(&mut self) {
         self.close_egfx_stream();
+        self.sidecar_active = false;
         if self.passthrough_active {
             self.set_passthrough_active(false);
             self.display.exit_passthrough(self.writer.buffer());
@@ -855,9 +902,7 @@ impl<'a> Session<'a> {
                     }
                     PassthroughTransition::Active => {
                         self.passthrough_return = PassthroughReturn::Idle;
-                        if self.display.has_viewers()
-                            || !self.passthrough_enabled.load(Ordering::Acquire)
-                        {
+                        if !self.passthrough_enabled.load(Ordering::Acquire) {
                             self.set_passthrough_active(true);
                             self.fallback_passthrough_to_server_decode(
                                 false,
@@ -869,10 +914,22 @@ impl<'a> Session<'a> {
                             self.display.enter_passthrough(self.writer.buffer());
                             self.close_egfx_stream();
                             self.open_egfx_stream();
+                            // Users who joined before passthrough began get
+                            // their pictures decoded on the side.
+                            self.sync_viewer_sidecar().await?;
                         }
                     }
                     PassthroughTransition::ServerDecode { needs_redraw } => {
                         self.passthrough_return = PassthroughReturn::Idle;
+                        if self.sidecar_active {
+                            // The channel gave up the side decoder (no
+                            // protocol reset, no H.264 decoder, or it fell
+                            // behind): the server decodes for everyone.
+                            PassthroughMetrics::switch(
+                                "server_decode",
+                                fallback_reason_label("viewer joined"),
+                            );
+                        }
                         self.leave_passthrough();
                         self.drain_held_gfx_acks(true).await?;
                         if needs_redraw {
@@ -882,12 +939,8 @@ impl<'a> Session<'a> {
                 }
             }
             if !decoded.passthrough.is_empty() || !decoded.frame_acks.is_empty() {
-                if self.display.has_viewers() {
-                    self.fallback_passthrough_to_server_decode(false, "viewer joined")
-                        .await?;
-                    self.send_dvc_messages(decoded.channel_id, decoded.frame_acks)
-                        .await?;
-                } else if !self.passthrough_active || self.display.is_detached() {
+                self.sync_viewer_sidecar().await?;
+                if !self.passthrough_active || self.display.is_detached() {
                     self.send_dvc_messages(decoded.channel_id, decoded.frame_acks)
                         .await?;
                 } else {
@@ -1132,10 +1185,7 @@ impl<'a> Session<'a> {
                 timestamp,
                 received,
             } => {
-                if self.passthrough_active && self.display.has_viewers() {
-                    self.fallback_passthrough_to_server_decode(false, "viewer joined")
-                        .await?;
-                }
+                self.sync_viewer_sidecar().await?;
                 self.display.ack(timestamp, received);
                 self.drain_held_gfx_acks(false).await?;
                 // A user who joins wakes the session this way.
@@ -1260,7 +1310,7 @@ impl<'a> Session<'a> {
         self.passthrough_return = PassthroughReturn::Idle;
         self.egfx_stream_open = false;
         if self.passthrough_active {
-            if eligible && !self.display.has_viewers() {
+            if eligible {
                 self.display.enter_passthrough(self.writer.buffer());
                 if let Some(mut channel) = self.stage.get_dvc_mut::<GraphicsChannel>() {
                     channel.processor_mut().request_protocol_reset();
