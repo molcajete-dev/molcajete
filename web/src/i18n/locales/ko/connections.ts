@@ -68,6 +68,8 @@ export const koConnections = {
   'connections.form.validation.missingName': '연결 이름을 입력하세요.',
   'connections.form.validation.invalidPort': 'guacd 포트는 숫자여야 합니다.',
   'connections.form.validation.invalidTimeout': '핸드셰이크 시간 제한은 1~3600초여야 합니다.',
+  'connections.form.validation.invalidTmuxSession':
+    'tmux 세션 이름에는 영문자, 숫자, 하이픈, 밑줄만 64자까지 쓸 수 있습니다.',
 
   'connections.param.defaultPlaceholder': '기본값',
   'connections.secret.storedPlaceholder': '저장됨 — 바꾸려면 입력하세요',
@@ -240,6 +242,9 @@ export const koConnections = {
   'connections.protocols.ssh.privateKey': '개인 키',
   'connections.protocols.ssh.passphrase': '키 암호',
   'connections.protocols.ssh.fontSize': '글꼴 크기',
+  'connections.protocols.ssh.tmuxSession': 'tmux 세션에서 열기',
+  'connections.protocols.ssh.tmuxSessionDescription':
+    '터미널이 이 이름의 tmux 세션에서 열리고, 다시 연결해도 같은 세션으로 돌아옵니다. 원격 호스트에 tmux가 설치되어 있어야 합니다.',
   'connections.protocols.k8s.namespace': '네임스페이스',
   'connections.protocols.k8s.pod': '파드',
   'connections.protocols.k8s.container': '컨테이너',

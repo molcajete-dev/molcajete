@@ -278,6 +278,12 @@ export function isHandshakeTimeoutValid(form: ConnectionForm) {
   return seconds === '' || (/^\d{1,4}$/.test(seconds) && Number(seconds) >= 1 && Number(seconds) <= 3600);
 }
 
+/** Empty, or a name molcajeted accepts for `tmux-session` (SSH only). */
+export function isTmuxSessionValid(form: ConnectionForm) {
+  const name = (form.fields['tmux-session'] ?? '').trim();
+  return form.protocol !== 'ssh' || name === '' || /^[A-Za-z0-9_-]{1,64}$/.test(name);
+}
+
 /** Number of jump hops listed in `jump-hosts` (newline- or comma-separated). */
 export function countJumpHops(raw: string | undefined): number {
   if (!raw) return 0;
@@ -349,6 +355,9 @@ export function toConnection(
   }
   if (!isPlugin && !isHandshakeTimeoutValid(form)) {
     return {ok: false, reason: t('connections.form.validation.invalidTimeout'), tab: 'advanced'};
+  }
+  if (!isTmuxSessionValid(form)) {
+    return {ok: false, reason: t('connections.form.validation.invalidTmuxSession'), tab: 'connection'};
   }
   const guacdHost = isPlugin ? '' : form.guacdHost.trim();
   const guacdPort = isPlugin ? '' : form.guacdPort.trim();

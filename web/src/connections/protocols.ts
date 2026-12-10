@@ -321,6 +321,13 @@ export function getProtocols(
         },
         {name: 'passphrase', label: t('connections.protocols.ssh.passphrase'), kind: 'password'},
         {
+          name: 'tmux-session',
+          label: t('connections.protocols.ssh.tmuxSession'),
+          kind: 'text',
+          description: t('connections.protocols.ssh.tmuxSessionDescription'),
+          placeholder: 'main',
+        },
+        {
           name: 'font-size',
           label: t('connections.protocols.ssh.fontSize'),
           kind: 'number',

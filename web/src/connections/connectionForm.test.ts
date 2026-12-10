@@ -31,6 +31,18 @@ const rdp = {
 };
 
 describe('connection form', () => {
+  test('takes a tmux session name for SSH and refuses one tmux would not', () => {
+    const ssh = {...rdp, protocol: 'ssh', parameters: {hostname: '10.0.0.30', 'tmux-session': 'team-1'}};
+    const form = toConnectionForm(ssh);
+    expect(form.fields['tmux-session']).toBe('team-1');
+    expect(form.extras).toEqual([]);
+    expect(toConnection(form)).toEqual({ok: true, connection: ssh});
+    for (const bad of ['my session', 'a.b', 'a:b', "a'b", 'x'.repeat(65)]) {
+      const result = toConnection({...form, fields: {...form.fields, 'tmux-session': bad}});
+      expect(result).toMatchObject({ok: false, tab: 'connection'});
+    }
+  });
+
   test('splits protocol fields from other parameters', () => {
     const form = toConnectionForm(rdp);
     expect(form.fields).toEqual({hostname: '10.0.0.20', security: 'nla'});
