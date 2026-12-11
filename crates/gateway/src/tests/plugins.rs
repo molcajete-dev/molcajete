@@ -90,7 +90,7 @@ async fn mock_manifest(State(state): State<Arc<MockPluginState>>, headers: Heade
             ],
             "client": {
                 "entryPath": "/client/index.html",
-                "iframeAllow": ["fullscreen", "pointer-lock", "gamepad", "untrusted-perm"]
+                "iframeAllow": ["fullscreen", "pointer-lock", "gamepad", "microphone", "camera", "untrusted-perm"]
             }
         }]
     }))
@@ -266,7 +266,13 @@ async fn offline_plugin_does_not_block_startup_and_recovers_lazily() {
     // Unsupported iframe permission must be stripped.
     assert_eq!(
         list[0]["client"]["iframeAllow"],
-        json!(["fullscreen", "pointer-lock", "gamepad"])
+        json!([
+            "fullscreen",
+            "pointer-lock",
+            "gamepad",
+            "microphone",
+            "camera"
+        ])
     );
 }
 
@@ -441,7 +447,13 @@ async fn seals_plugin_secrets_runs_actions_and_manages_sessions() {
     assert!(!sandbox.contains(&json!("allow-same-origin")));
     assert_eq!(
         session["iframeAllow"],
-        json!(["fullscreen", "pointer-lock", "gamepad"])
+        json!([
+            "fullscreen",
+            "pointer-lock",
+            "gamepad",
+            "microphone",
+            "camera"
+        ])
     );
     // Decrypted secrets reached the plugin backend, never the browser response.
     let session_text = session.to_string();

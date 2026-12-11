@@ -95,6 +95,7 @@ const ALLOWED_IFRAME_PERMISSIONS: &[&str] = &[
     "clipboard-read",
     "clipboard-write",
     "microphone",
+    "camera",
     "hid",
     "usb",
 ];
