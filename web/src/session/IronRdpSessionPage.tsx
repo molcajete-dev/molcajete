@@ -6,6 +6,7 @@ import {useCallback, useEffect, useRef, useState} from 'react';
 import * as stylex from '@stylexjs/stylex';
 import type {UserInteraction} from '@devolutions/iron-remote-desktop';
 import {Drawer, DrawerHeader} from '@astryxdesign/core/Drawer';
+import {Divider} from '@astryxdesign/core/Divider';
 import {Layout, LayoutContent, LayoutFooter} from '@astryxdesign/core/Layout';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {Button} from '@astryxdesign/core/Button';
@@ -18,6 +19,16 @@ import {formatParts} from '../i18n/formatParts';
 import StatusOverlay from './StatusOverlay';
 import SessionMenuButton from './SessionMenuButton';
 import {KeyboardCaptureSwitch} from './SessionMenu';
+import {CameraBadge, CornerBadges} from './SessionBadges';
+import DeviceMenuSection, {type DeviceControl} from './DeviceMenuSection';
+import {
+  CameraCapture,
+  classifyCameraError,
+  detectH264EncodeSupport,
+  isCameraSupported,
+  type CameraFormat,
+} from './camera';
+import type {MediaDeviceOption} from './microphone';
 import {useMenuShortcut} from './useMenuShortcut';
 import type {ConnectionStatus} from './useSessionEvents';
 import {useSessionSurface} from './useSessionSurface';
@@ -80,15 +91,20 @@ type Props = {
   /** The connection's display parameters (`dpi`). */
   display: ConnectionDisplay;
   connectionName: string;
+  enableCamera?: boolean;
   onLeave: () => void;
   /** Reconnects with molcajete's client; absent when the connection does not allow switching. */
   onSwitchClient?: () => void;
 };
 
+type IronRdpCameraMessage =
+  {type: 'start'; width: number; height: number; fps: number; format: CameraFormat} | {type: 'stop'};
+
 export default function IronRdpSessionPage({
   connectionId,
   connectionName,
   display,
+  enableCamera = false,
   onLeave,
   onSwitchClient,
 }: Props) {
@@ -100,7 +116,17 @@ export default function IronRdpSessionPage({
   const [status, setStatus] = useState<ConnectionStatus>({kind: 'connecting'});
   const [attempt, setAttempt] = useState(0);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [camEnabled, setCamEnabled] = useState(false);
+  const [cameraRequest, setCameraRequest] = useState<Extract<IronRdpCameraMessage, {type: 'start'}> | null>(
+    null,
+  );
+  const [camBusy, setCamBusy] = useState(false);
+  const [camError, setCamError] = useState<string | null>(null);
+  const [camDevices, setCamDevices] = useState<MediaDeviceOption[]>([]);
+  const [camDeviceId, setCamDeviceId] = useState('');
   const frameRef = useRef<HTMLDivElement>(null);
+  const camRef = useRef<CameraCapture | null>(null);
+  const camStreaming = camEnabled && cameraRequest !== null;
 
   // No scrolling or pull to reload of the page while the session is open.
   useEffect(() => blockPageScroll(), []);
@@ -159,13 +185,41 @@ export default function IronRdpSessionPage({
     // Every attempt starts with a new component.
   }, [rdp, attempt]);
 
+  const stopCamera = useCallback(() => {
+    camRef.current?.close();
+    camRef.current = null;
+    setCamEnabled(false);
+  }, []);
+
+  const startCamera = useCallback(
+    async (deviceId?: string) => {
+      setCamBusy(true);
+      setCamError(null);
+      try {
+        const cam = (camRef.current ??= new CameraCapture());
+        const opened = await cam.open(deviceId, () => stopCamera());
+        setCamEnabled(true);
+        setCamDevices(opened.devices);
+        setCamDeviceId(opened.selectedDeviceId);
+      } catch (err) {
+        camRef.current?.close();
+        camRef.current = null;
+        setCamEnabled(false);
+        setCamError(classifyCameraError(err));
+      } finally {
+        setCamBusy(false);
+      }
+    },
+    [stopCamera],
+  );
+
   useEffect(() => {
     if (!rdp || !ui) return;
     let isCurrent = true;
     const run = async () => {
       const grant = await api.ironrdpGrant(connectionId);
       const desktop = currentDesktop(connectionId, display);
-      const config = ui
+      let builder = ui
         .configBuilder()
         .withUsername(grant.username)
         .withPassword(grant.password)
@@ -183,8 +237,31 @@ export default function IronRdpSessionPage({
         // package (web/vendor/iron-remote-desktop-rdp): the published one
         // loses the server's first dynamic channel PDU, and a Windows 11 host
         // then never starts the pipeline.
-        .withExtension(rdp.colorDepth(32))
-        .build();
+        .withExtension(rdp.colorDepth(32));
+
+      if (enableCamera && isCameraSupported()) {
+        const h264 = await detectH264EncodeSupport();
+        if (!isCurrent) return;
+        builder = builder
+          .withExtension(
+            rdp.camera(raw => {
+              const msg = raw as IronRdpCameraMessage | null;
+              if (!msg) return;
+              if (msg.type === 'start') {
+                setCameraRequest(msg);
+                if (!camRef.current) {
+                  showToast({body: translate('session.ironrdp.cameraRequestedToast')});
+                }
+              } else if (msg.type === 'stop') {
+                setCameraRequest(null);
+              }
+            }),
+          )
+          .withExtension(rdp.cameraH264(h264))
+          .withExtension(rdp.cameraName('Browser camera'));
+      }
+
+      const config = builder.build();
       const session = await ui.connect(config);
       if (!isCurrent) return;
       ui.setVisibility(true);
@@ -197,9 +274,37 @@ export default function IronRdpSessionPage({
     });
     return () => {
       isCurrent = false;
+      camRef.current?.close();
+      camRef.current = null;
+      setCameraRequest(null);
+      setCamEnabled(false);
       ui.shutdown();
     };
-  }, [rdp, ui, connectionId, display]);
+  }, [rdp, ui, connectionId, display, enableCamera, showToast]);
+
+  useEffect(() => {
+    if (status.kind !== 'connected' || !camEnabled || !cameraRequest || !ui || !rdp || !camRef.current) {
+      camRef.current?.stopEncoding();
+      return;
+    }
+    const cam = camRef.current;
+    void cam.startEncoding({
+      width: cameraRequest.width,
+      height: cameraRequest.height,
+      fps: cameraRequest.fps,
+      format: cameraRequest.format,
+      onFrame: frame => {
+        try {
+          ui.invokeExtension(rdp.cameraSample(frame));
+        } catch {
+          // Session closed while frame was in flight.
+        }
+      },
+    });
+    return () => {
+      cam.stopEncoding();
+    };
+  }, [status.kind, camEnabled, cameraRequest, ui, rdp]);
 
   // The remote desktop follows the window.
   useEffect(() => {
@@ -237,6 +342,26 @@ export default function IronRdpSessionPage({
     setAttempt(n => n + 1);
   };
 
+  const showCameraControl = isConnected && enableCamera && isCameraSupported();
+  const cameraControl: DeviceControl | null = showCameraControl
+    ? {
+        isEnabled: camEnabled,
+        isActive: camStreaming,
+        isBusy: camBusy,
+        error: camError,
+        devices: camDevices,
+        selectedDeviceId: camDeviceId,
+        onToggle: enabled => {
+          if (enabled) void startCamera(camDeviceId || undefined);
+          else stopCamera();
+        },
+        onDeviceChange: id => {
+          setCamDeviceId(id);
+          if (camEnabled) void startCamera(id);
+        },
+      }
+    : null;
+
   return (
     <>
       <div ref={frameRef} {...stylex.props(styles.frame)} />
@@ -248,6 +373,7 @@ export default function IronRdpSessionPage({
           onLeave={onLeave}
         />
       )}
+      <CornerBadges>{isConnected && camEnabled && <CameraBadge isActive={camStreaming} />}</CornerBadges>
       {isConnected && <SessionMenuButton onOpen={() => setIsMenuOpen(true)} />}
       <Drawer isOpen={isMenuOpen} onOpenChange={setIsMenuOpen} label={t('session.menu.label')} width={360}>
         <Layout
@@ -270,6 +396,13 @@ export default function IronRdpSessionPage({
             <LayoutContent>
               <VStack gap={4}>
                 <Text color="secondary">{t('session.ironrdp.menuDescription')}</Text>
+                {showCameraControl && (
+                  <>
+                    <Divider />
+                    <DeviceMenuSection microphone={null} camera={cameraControl} />
+                    <Divider />
+                  </>
+                )}
                 {keyboardCapture.isSupported && (
                   <KeyboardCaptureSwitch
                     value={keyboardCapture.isActive}

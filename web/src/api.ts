@@ -95,6 +95,9 @@ export type ConnectionSummary = {
   readOnly?: boolean;
   disableCopy?: boolean;
   disablePaste?: boolean;
+  /** Opt-in RDP microphone and camera redirection switches; older gateways leave them out. */
+  enableAudioInput?: boolean;
+  enableCamera?: boolean;
   /** Sessions open with IronRDP's client; older gateways leave it out. */
   ironrdpDefault?: boolean;
   /** The session menu switches between molcajete's client and IronRDP's. */
@@ -300,6 +303,8 @@ export type TicketInfo = {
   readOnly: boolean;
   disableCopy: boolean;
   disablePaste: boolean;
+  enableAudioInput?: boolean;
+  enableCamera?: boolean;
   desktopKeyBar?: boolean;
   pluginId?: string;
   expiresAt: number;

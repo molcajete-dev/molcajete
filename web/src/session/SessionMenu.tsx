@@ -21,6 +21,7 @@ import {automaticScaleLabel, scaleOptionsWith} from './displayScale';
 import {TEXT_SIZE, clampTextSize, type RemoteScale} from './displaySettings';
 import type {ClipboardReadAccess} from './clipboardSync';
 import ClipboardSection from './ClipboardSection';
+import DeviceMenuSection, {type DeviceControl} from './DeviceMenuSection';
 import RecordingSection from './RecordingSection';
 import SharingSection from './SharingSection';
 import {canShowRecording, hasShareTab, sessionMenuIndicators, type SessionMenuTab} from './menuState';
@@ -90,6 +91,10 @@ type Props = {
   activeTransferCount: number;
   /** Opens the file panel; `null` when the connection shares no files. */
   onOpenFiles: (() => void) | null;
+  /** Microphone redirection controls; `null` when unavailable. */
+  microphone?: DeviceControl | null;
+  /** Camera redirection controls; `null` when unavailable. */
+  camera?: DeviceControl | null;
 };
 
 type KeyboardCaptureSwitchProps = {value: boolean; onChange: (capture: boolean) => void};
@@ -264,6 +269,15 @@ export default function SessionMenu(props: Props) {
                     onRequestClipboardRead={props.onRequestClipboardRead}
                   />
                   <Divider />
+                  {(props.microphone || props.camera) && (
+                    <>
+                      <DeviceMenuSection
+                        microphone={props.microphone ?? null}
+                        camera={props.camera ?? null}
+                      />
+                      <Divider />
+                    </>
+                  )}
                   <VStack gap={4}>
                     <Heading level={3}>{t('session.menu.toolsHeading')}</Heading>
                     <Switch

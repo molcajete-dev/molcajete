@@ -8,11 +8,15 @@ export type Restrictions = {readOnly: boolean; disableCopy: boolean; disablePast
 /** Which RDP client sessions open with, and whether the session menu switches. */
 export type RdpClientChoice = {client: 'molcajete' | 'ironrdp'; canSwitch: boolean};
 
+/** Opt-in media redirection configured on the connection (RDP). */
+export type ConnectionMedia = {audioInput: boolean; camera: boolean};
+
 export type ConnectionInfo = {
   name: string;
   protocol: string | null;
   display: ConnectionDisplay;
   restrictions: Restrictions;
+  media?: ConnectionMedia;
   /** Older gateways, and one-time links, give molcajete's client only. */
   rdpClient?: RdpClientChoice;
   /** Desktop sessions show the bottom key bar by default. */
@@ -38,6 +42,7 @@ export function useConnection(
         protocol: null,
         display: {dpi: null, resizeMethod: null},
         restrictions: {readOnly: false, disableCopy: false, disablePaste: false},
+        media: {audioInput: false, camera: false},
       },
   );
   const isKnown = known !== undefined;
@@ -62,6 +67,10 @@ export function useConnection(
               readOnly: found.readOnly ?? false,
               disableCopy: found.disableCopy ?? false,
               disablePaste: found.disablePaste ?? false,
+            },
+            media: {
+              audioInput: found.enableAudioInput ?? false,
+              camera: found.enableCamera ?? false,
             },
             rdpClient: {
               client: found.ironrdpDefault ? 'ironrdp' : 'molcajete',

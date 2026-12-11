@@ -61,6 +61,8 @@ pub const ARGS: &[&str] = &[
     "enable-menu-animations",
     "force-lossless",
     "disable-audio",
+    "enable-audio-input",
+    "enable-camera",
     "disable-gfx",
 ];
 
@@ -203,6 +205,12 @@ pub struct Settings {
     /// How sound is sent to the client; `None` when audio is disabled or
     /// the client cannot play raw PCM.
     pub audio: Option<AudioEncoding>,
+    /// Redirect microphone input (`enable-audio-input`, MS-RDPEAI). Disabled
+    /// when `read-only` is set.
+    pub audio_input: bool,
+    /// Redirect camera input (`enable-camera`, MS-RDPECAM). Disabled when
+    /// `read-only` is set.
+    pub camera: bool,
     /// Offer the graphics pipeline ([MS-RDPEGFX]). On unless `disable-gfx`
     /// is set, a colour depth below 32 was asked for (the pipeline has no
     /// other) or the session is `force-lossless` (the pipeline's codecs,
@@ -254,6 +262,7 @@ impl Settings {
 
         let color_depth = color_depth(params.number("color-depth"));
         let force_lossless = params.flag("force-lossless");
+        let read_only = params.flag("read-only");
 
         Ok(Self {
             hostname: params.value("hostname").unwrap_or("localhost").to_owned(),
@@ -273,7 +282,7 @@ impl Settings {
                 .to_owned(),
             initial_program: params.value("initial-program").map(str::to_owned),
             layout,
-            read_only: params.flag("read-only"),
+            read_only,
             disable_copy: params.flag("disable-copy"),
             disable_paste: params.flag("disable-paste"),
             line_endings,
@@ -285,6 +294,8 @@ impl Settings {
             } else {
                 AudioEncoding::negotiate(&info.audio)
             },
+            audio_input: !read_only && params.flag("enable-audio-input"),
+            camera: !read_only && params.flag("enable-camera"),
             gfx: !params.flag("disable-gfx") && !force_lossless && color_depth == GFX_COLOR_DEPTH,
             drive: crate::files::DriveSettings::from_params(|name| {
                 params.value(name).map(str::to_owned)
@@ -527,6 +538,35 @@ mod tests {
         // It only exists at 32 bits per pixel.
         assert!(!gfx(&[("color-depth", "16")]));
         assert!(ARGS.contains(&"disable-gfx"));
+    }
+
+    #[test]
+    fn audio_input_and_camera_are_opt_in_and_blocked_by_read_only() {
+        let default = Settings::parse(&params(&[]), &info()).unwrap();
+        assert!(!default.audio_input);
+        assert!(!default.camera);
+
+        let enabled = Settings::parse(
+            &params(&[("enable-audio-input", "true"), ("enable-camera", "true")]),
+            &info(),
+        )
+        .unwrap();
+        assert!(enabled.audio_input);
+        assert!(enabled.camera);
+
+        let read_only = Settings::parse(
+            &params(&[
+                ("enable-audio-input", "true"),
+                ("enable-camera", "true"),
+                ("read-only", "true"),
+            ]),
+            &info(),
+        )
+        .unwrap();
+        assert!(!read_only.audio_input);
+        assert!(!read_only.camera);
+        assert!(ARGS.contains(&"enable-audio-input"));
+        assert!(ARGS.contains(&"enable-camera"));
     }
 
     #[test]

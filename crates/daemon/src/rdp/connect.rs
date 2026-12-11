@@ -22,11 +22,13 @@ use ironrdp_pdu::rdp::capability_sets::{
     MajorPlatformType, RailSupportLevel, client_codecs_capabilities,
 };
 use ironrdp_pdu::rdp::client_info::TimezoneInfo;
+use ironrdp_rdpecam::EnumerationClient;
 use ironrdp_tokio::{NetworkClient, TokioFramed, Upgraded};
 use molcajete_protocol::Status;
 use tokio_rustls::client::TlsStream;
 
 use super::audio::SoundSink;
+use super::audio_input::AudioInputListener;
 use super::clipboard::GuacClipboard;
 use super::gfx::GraphicsChannel;
 use super::rdpdr_channel::RdpdrChannel;
@@ -165,7 +167,7 @@ fn connector_config(settings: &Settings) -> ironrdp_connector::Config {
         // Without this the server mutes the session instead of redirecting
         // its sound.
         enable_audio_playback: settings.audio.is_some(),
-        enable_audio_capture: false,
+        enable_audio_capture: settings.audio_input,
         performance_flags: settings.performance_flags,
         license_cache: None,
         timezone_info: TimezoneInfo::default(),
@@ -196,6 +198,8 @@ fn build_connector(
     settings: &Settings,
     client_addr: std::net::SocketAddr,
     sound: Option<&SoundSink>,
+    audio_input: Option<AudioInputListener>,
+    camera_enum: Option<EnumerationClient>,
     drive: Option<Drive>,
     passthrough: Arc<AtomicBool>,
 ) -> ClientConnector {
@@ -205,6 +209,12 @@ fn build_connector(
         DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
     if let Some(sound) = sound {
         drdynvc = drdynvc.with_dynamic_channel(sound.dynamic_channel());
+    }
+    if let Some(audio_input) = audio_input {
+        drdynvc = drdynvc.with_listener(audio_input);
+    }
+    if let Some(camera_enum) = camera_enum {
+        drdynvc = drdynvc.with_dynamic_channel(camera_enum);
     }
     if settings.gfx {
         // A server without the graphics pipeline never opens the channel and
@@ -220,14 +230,14 @@ fn build_connector(
         .with_static_channel(drdynvc)
         .with_static_channel(ironrdp_cliprdr::Cliprdr::new(Box::new(clipboard)));
     // Device redirection (RDPDR) carries the drive. Windows also only starts
-    // RDPSND once RDPDR has completed its capability exchange, so sound
-    // needs it even with no devices to redirect.
+    // RDPSND/AUDIO_INPUT once RDPDR has completed its capability exchange, so
+    // sound needs it even with no devices to redirect.
     if let Some(drive) = drive {
         connector = connector.with_static_channel(RdpdrChannel::new(
             ironrdp_rdpdr::Rdpdr::new(Box::new(drive.backend), "molcajete".to_owned())
                 .with_drives(Some(vec![(DRIVE_DEVICE_ID, drive.name)])),
         ));
-    } else if sound.is_some() {
+    } else if sound.is_some() || settings.audio_input {
         connector = connector.with_static_channel(RdpdrChannel::new(ironrdp_rdpdr::Rdpdr::new(
             Box::new(ironrdp_rdpdr::NoopRdpdrBackend),
             "molcajete".to_owned(),
@@ -251,10 +261,13 @@ pub struct Negotiated {
 
 /// Connects (through the jump hosts, if any), negotiates the security
 /// protocol and upgrades to TLS. Sound is redirected to `sound` if given.
+#[allow(clippy::too_many_arguments)]
 pub async fn begin(
     settings: &Settings,
     jump: &Chain,
     sound: Option<&SoundSink>,
+    audio_input: Option<AudioInputListener>,
+    camera_enum: Option<EnumerationClient>,
     drive: Option<Drive>,
     passthrough: Arc<AtomicBool>,
 ) -> Result<Negotiated, ConnectError> {
@@ -265,7 +278,15 @@ pub async fn begin(
     let client_addr = upstream.local_addr();
     let tcp = CountingStream::new(upstream, remote::received_bytes("rdp"));
 
-    let mut connector = build_connector(settings, client_addr, sound, drive, passthrough);
+    let mut connector = build_connector(
+        settings,
+        client_addr,
+        sound,
+        audio_input,
+        camera_enum,
+        drive,
+        passthrough,
+    );
     let mut framed = TokioFramed::new(tcp);
     let should_upgrade = with_timeout(ironrdp_tokio::connect_begin(&mut framed, &mut connector))
         .await?
@@ -403,6 +424,8 @@ mod tests {
             "127.0.0.1:1".parse().unwrap(),
             None,
             None,
+            None,
+            None,
             Arc::new(AtomicBool::new(false)),
         );
         assert!(matches!(
@@ -424,6 +447,8 @@ mod tests {
             let connector = build_connector(
                 settings,
                 "127.0.0.1:1".parse().unwrap(),
+                None,
+                None,
                 None,
                 None,
                 Arc::new(AtomicBool::new(false)),
@@ -454,6 +479,8 @@ mod tests {
             &s,
             "127.0.0.1:1".parse().unwrap(),
             Some(&sink),
+            None,
+            None,
             None,
             Arc::new(AtomicBool::new(false)),
         );
@@ -497,6 +524,8 @@ mod tests {
             &settings(),
             "127.0.0.1:1".parse().unwrap(),
             None,
+            None,
+            None,
             Some(drive),
             Arc::new(AtomicBool::new(false)),
         );
@@ -515,10 +544,45 @@ mod tests {
     }
 
     #[test]
+    fn audio_input_and_camera_register_drdynvc_and_rdpdr() {
+        let mut s = settings();
+        s.audio_input = true;
+        s.camera = true;
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        let (listener, _controller) = crate::rdp::audio_input::AudioInputListener::pair(tx.clone());
+        let cam_ctrl = crate::rdp::camera::CameraController::new(tx);
+        let connector = build_connector(
+            &s,
+            "127.0.0.1:1".parse().unwrap(),
+            None,
+            Some(listener),
+            Some(cam_ctrl.enumeration_client()),
+            None,
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert!(connector.config.enable_audio_capture);
+        assert!(
+            connector
+                .static_channels
+                .get_by_type::<RdpdrChannel>()
+                .is_some()
+        );
+        let drdynvc = connector
+            .static_channels
+            .get_by_type::<DrdynvcClient>()
+            .and_then(|channel| channel.channel_processor_downcast_ref::<DrdynvcClient>())
+            .expect("drdynvc");
+        assert!(drdynvc.has_channel_name(ironrdp_rdpeai::CHANNEL_NAME));
+        assert!(drdynvc.has_registered_dvc::<EnumerationClient>());
+    }
+
+    #[test]
     fn credentials_are_requested_only_for_nla() {
         let mut connector = build_connector(
             &settings(),
             "127.0.0.1:1".parse().unwrap(),
+            None,
+            None,
             None,
             None,
             Arc::new(AtomicBool::new(false)),
@@ -572,6 +636,8 @@ mod tests {
         let error = begin(
             &s,
             &Chain::default(),
+            None,
+            None,
             None,
             None,
             Arc::new(AtomicBool::new(false)),

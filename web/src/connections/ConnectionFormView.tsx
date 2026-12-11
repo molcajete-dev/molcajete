@@ -89,6 +89,7 @@ export default function ConnectionFormView({isNew, initial, folders, plugins, on
   const displayFields = protocol.fields.filter(field => field.section === 'display');
   const visualEffects = protocol.fields.filter(field => field.section === 'visual-effects');
   const inputFields = protocol.fields.filter(field => field.section === 'input');
+  const devicesFields = protocol.fields.filter(field => field.section === 'devices');
 
   const hostnameField = connectionFields.find(field => field.name === 'hostname');
   const portField = connectionFields.find(field => field.name === 'port');
@@ -374,6 +375,16 @@ export default function ConnectionFormView({isNew, initial, folders, plugins, on
                       fields={form.fields}
                       onChange={(name, value) => update({fields: {...form.fields, [name]: value}})}
                     />
+                    <Divider />
+                  </>
+                )}
+
+                {devicesFields.length > 0 && (
+                  <>
+                    <VStack gap={4}>
+                      <Heading level={3}>{t('connections.form.devices')}</Heading>
+                      {devicesFields.map(field => parameterInput(field))}
+                    </VStack>
                     <Divider />
                   </>
                 )}

@@ -9,6 +9,7 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
+use molcajete_protocol::camera::{self, CameraCodec};
 use molcajete_protocol::video::VideoCodec;
 use molcajete_protocol::{Instruction, InstructionBuilder, Status, apply_time, refresh};
 use tokio::sync::{Notify, mpsc};
@@ -68,6 +69,10 @@ pub enum ClientEvent {
     },
     /// File transfer (see [`crate::files`]), for sessions that accept it.
     File(FileEvent),
+    /// Inbound microphone stream (`audio`/`blob`/`end`), when enabled.
+    AudioInput(AudioInputEvent),
+    /// Inbound camera pipe (`pipe "camera"`/`blob`/`end`), when enabled.
+    CameraInput(CameraInputEvent),
     Disconnect,
     /// The client's connection ended; the session is held without it
     /// ([`crate::resume`]). Only sessions that may be resumed get it.
@@ -75,6 +80,32 @@ pub enum ClientEvent {
     /// A client took the session (back): write to it from now on with
     /// [`crate::resume::take_over`] and send it the whole screen.
     Attached(Attach),
+}
+
+/// Inbound audio stream events from the Guacamole client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioInputEvent {
+    Open {
+        stream: i32,
+        rate: u32,
+        channels: u16,
+        bits: u8,
+    },
+    Data {
+        stream: i32,
+        data: Vec<u8>,
+    },
+    End {
+        stream: i32,
+    },
+}
+
+/// Inbound camera pipe events from the Guacamole client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CameraInputEvent {
+    Open { stream: i32, codec: CameraCodec },
+    Data { stream: i32, data: Vec<u8> },
+    End { stream: i32 },
 }
 
 enum InboundKind {
@@ -130,6 +161,12 @@ pub struct InputDecoder {
     /// Open upload streams, whose data is passed on as it arrives instead
     /// of being collected.
     uploads: HashSet<i32>,
+    /// Inbound microphone streams are accepted.
+    audio_input: bool,
+    audio_streams: HashSet<i32>,
+    /// Inbound camera pipes are accepted.
+    camera: bool,
+    camera_streams: HashSet<i32>,
 }
 
 impl InputDecoder {
@@ -137,6 +174,18 @@ impl InputDecoder {
     /// refusing them.
     pub fn accept_files(&mut self) {
         self.files = true;
+    }
+
+    /// Decodes inbound `audio` streams into [`ClientEvent::AudioInput`] instead
+    /// of refusing them.
+    pub fn accept_audio_input(&mut self) {
+        self.audio_input = true;
+    }
+
+    /// Decodes inbound `pipe` streams named `"camera"` into
+    /// [`ClientEvent::CameraInput`] instead of refusing them.
+    pub fn accept_camera(&mut self) {
+        self.camera = true;
     }
 
     /// Decodes one instruction. Acknowledgements owed to the client are
@@ -147,6 +196,8 @@ impl InputDecoder {
                 // What the client was sending is not coming any more.
                 self.streams.clear();
                 self.uploads.clear();
+                self.audio_streams.clear();
+                self.camera_streams.clear();
                 return Some(ClientEvent::Detached);
             }
             Some(Control::Attached(attach)) => return Some(ClientEvent::Attached(attach.clone())),
@@ -195,7 +246,7 @@ impl InputDecoder {
                 if !self.may_open(stream, out) {
                     return None;
                 }
-                self.abandon_upload(stream);
+                self.abandon_stream(stream);
                 self.streams.insert(
                     stream,
                     Inbound {
@@ -211,7 +262,7 @@ impl InputDecoder {
                 if !self.may_open(stream, out) {
                     return None;
                 }
-                self.abandon_upload(stream);
+                self.abandon_stream(stream);
                 let name = ins.arg(2).to_owned();
                 self.streams.insert(
                     stream,
@@ -222,6 +273,100 @@ impl InputDecoder {
                 );
                 ack(out, stream, "OK", Status::SUCCESS);
                 None
+            }
+            "audio" if self.audio_input && !ins.from_viewer => {
+                let stream = int(0)? as i32;
+                let Some((rate, channels, bits)) = parse_audio_mimetype(ins.arg(1)) else {
+                    ack(
+                        out,
+                        stream,
+                        "Unsupported audio format",
+                        Status::CLIENT_BAD_TYPE,
+                    );
+                    return None;
+                };
+                if !self.may_open(stream, out) {
+                    return None;
+                }
+                self.streams.remove(&stream);
+                self.abandon_stream(stream);
+                self.audio_streams.insert(stream);
+                ack(out, stream, "OK", Status::SUCCESS);
+                Some(ClientEvent::AudioInput(AudioInputEvent::Open {
+                    stream,
+                    rate,
+                    channels,
+                    bits,
+                }))
+            }
+            "pipe" if self.camera && !ins.from_viewer && ins.arg(2) == camera::PIPE_NAME => {
+                let stream = int(0)? as i32;
+                let Some(codec) = CameraCodec::from_mimetype(ins.arg(1)) else {
+                    ack(
+                        out,
+                        stream,
+                        "Unsupported camera format",
+                        Status::CLIENT_BAD_TYPE,
+                    );
+                    return None;
+                };
+                if !self.may_open(stream, out) {
+                    return None;
+                }
+                self.streams.remove(&stream);
+                self.abandon_stream(stream);
+                self.camera_streams.insert(stream);
+                ack(out, stream, "OK", Status::SUCCESS);
+                Some(ClientEvent::CameraInput(CameraInputEvent::Open {
+                    stream,
+                    codec,
+                }))
+            }
+            "blob" if self.audio_streams.contains(&(int(0)? as i32)) => {
+                let stream = int(0)? as i32;
+                let b64 = base64::engine::general_purpose::STANDARD;
+                match b64.decode(ins.arg(1).as_bytes()) {
+                    Ok(data) => {
+                        ack(out, stream, "OK", Status::SUCCESS);
+                        Some(ClientEvent::AudioInput(AudioInputEvent::Data {
+                            stream,
+                            data,
+                        }))
+                    }
+                    Err(_) => {
+                        self.audio_streams.remove(&stream);
+                        ack(out, stream, "Invalid base64", Status::CLIENT_BAD_REQUEST);
+                        Some(ClientEvent::AudioInput(AudioInputEvent::End { stream }))
+                    }
+                }
+            }
+            "end" if self.audio_streams.contains(&(int(0)? as i32)) => {
+                let stream = int(0)? as i32;
+                self.audio_streams.remove(&stream);
+                Some(ClientEvent::AudioInput(AudioInputEvent::End { stream }))
+            }
+            "blob" if self.camera_streams.contains(&(int(0)? as i32)) => {
+                let stream = int(0)? as i32;
+                let b64 = base64::engine::general_purpose::STANDARD;
+                match b64.decode(ins.arg(1).as_bytes()) {
+                    Ok(data) => {
+                        ack(out, stream, "OK", Status::SUCCESS);
+                        Some(ClientEvent::CameraInput(CameraInputEvent::Data {
+                            stream,
+                            data,
+                        }))
+                    }
+                    Err(_) => {
+                        self.camera_streams.remove(&stream);
+                        ack(out, stream, "Invalid base64", Status::CLIENT_BAD_REQUEST);
+                        Some(ClientEvent::CameraInput(CameraInputEvent::End { stream }))
+                    }
+                }
+            }
+            "end" if self.camera_streams.contains(&(int(0)? as i32)) => {
+                let stream = int(0)? as i32;
+                self.camera_streams.remove(&stream);
+                Some(ClientEvent::CameraInput(CameraInputEvent::End { stream }))
             }
             "blob" if self.uploads.contains(&(int(0)? as i32)) => {
                 let stream = int(0)? as i32;
@@ -258,6 +403,7 @@ impl InputDecoder {
                 }
                 // A stream index the client reuses starts over.
                 self.streams.remove(&stream);
+                self.abandon_stream(stream);
                 self.uploads.insert(stream);
                 Some(ClientEvent::File(FileEvent::Open {
                     stream,
@@ -320,26 +466,67 @@ impl InputDecoder {
         }
     }
 
-    /// A stream index of an upload the client reuses for something else:
-    /// the upload gets no more data, and is deleted with the session's
-    /// other incomplete uploads.
-    fn abandon_upload(&mut self, stream: i32) {
+    /// A stream index the client reuses for something else is dropped from
+    /// any streaming handler so incomplete uploads, audio or camera streams
+    /// do not leak.
+    fn abandon_stream(&mut self, stream: i32) {
         self.uploads.remove(&stream);
+        self.audio_streams.remove(&stream);
+        self.camera_streams.remove(&stream);
     }
 
     /// Whether the client may open (or reopen) `stream`; acknowledges the
     /// refusal if not.
     fn may_open(&self, stream: i32, out: &mut Output) -> bool {
-        let open = self.streams.len() + self.uploads.len();
+        let open = self.streams.len()
+            + self.uploads.len()
+            + self.audio_streams.len()
+            + self.camera_streams.len();
         if open < MAX_INBOUND_STREAMS
             || self.streams.contains_key(&stream)
             || self.uploads.contains(&stream)
+            || self.audio_streams.contains(&stream)
+            || self.camera_streams.contains(&stream)
         {
             return true;
         }
         ack(out, stream, "Too many streams", Status::CLIENT_TOO_MANY);
         false
     }
+}
+
+fn parse_audio_mimetype(mimetype: &str) -> Option<(u32, u16, u8)> {
+    let mut parts = mimetype.split([';', ',']).map(str::trim);
+    let base = parts.next()?;
+    let bits = if base.eq_ignore_ascii_case("audio/L16") {
+        16
+    } else if base.eq_ignore_ascii_case("audio/L8") {
+        8
+    } else {
+        return None;
+    };
+    let mut rate = 44_100u32;
+    let mut channels = 2u16;
+    for param in parts {
+        if let Some((key, value)) = param.split_once('=') {
+            let key = key.trim();
+            let value = value.trim();
+            if key.eq_ignore_ascii_case("rate") {
+                let parsed = value.parse::<u32>().ok()?;
+                if !(8_000..=192_000).contains(&parsed) {
+                    return None;
+                }
+                rate = parsed;
+            } else if key.eq_ignore_ascii_case("channels") {
+                let parsed = value.parse::<u16>().ok()?;
+                if !(1..=2).contains(&parsed) {
+                    return None;
+                }
+                channels = parsed;
+            }
+        }
+    }
+    Some((rate, channels, bits))
 }
 
 /// Reads client instructions in a background task. The channel closes when
@@ -824,5 +1011,107 @@ mod tests {
         enable_video(&mut third, &info);
         assert!(third.video_codecs().is_empty());
         assert_eq!(first.video_codecs(), vec![VideoCodec::H264]);
+    }
+
+    #[test]
+    fn audio_and_camera_streams_require_opt_in_and_reject_viewers() {
+        let audio_open = InstructionBuilder::new("audio")
+            .arg(1)
+            .str_arg("audio/L16;rate=48000,channels=1")
+            .finish();
+        let camera_open = InstructionBuilder::new("pipe")
+            .arg(2)
+            .str_arg("video/x-molcajete-camera-v1;codec=h264")
+            .str_arg("camera")
+            .finish();
+        let bad_audio = InstructionBuilder::new("audio")
+            .arg(1)
+            .str_arg("audio/ogg")
+            .finish();
+
+        let mut d = InputDecoder::default();
+        let mut out = Output::text();
+        assert_eq!(d.decode(&ins(&audio_open), &mut out), None);
+        assert_eq!(d.decode(&ins(&camera_open), &mut out), None);
+        assert_eq!(statuses(&out), ["256", "256"]);
+
+        d.accept_audio_input();
+        d.accept_camera();
+        out.clear();
+
+        // Joined viewers cannot open audio or camera streams.
+        let mut viewer_audio = ins(&audio_open);
+        viewer_audio.from_viewer = true;
+        assert_eq!(d.decode(&viewer_audio, &mut out), None);
+
+        // Unsupported audio mimetype is refused.
+        assert_eq!(d.decode(&ins(&bad_audio), &mut out), None);
+        assert_eq!(statuses(&out), [Status::CLIENT_BAD_TYPE.code().to_string()]);
+
+        // Owner opens audio and camera streams.
+        out.clear();
+        assert_eq!(
+            d.decode(&ins(&audio_open), &mut out),
+            Some(ClientEvent::AudioInput(AudioInputEvent::Open {
+                stream: 1,
+                rate: 48_000,
+                channels: 1,
+                bits: 16,
+            }))
+        );
+        assert_eq!(
+            d.decode(&ins("4.blob,1.1,4.AQID;"), &mut out),
+            Some(ClientEvent::AudioInput(AudioInputEvent::Data {
+                stream: 1,
+                data: vec![1, 2, 3],
+            }))
+        );
+        assert_eq!(
+            d.decode(&ins("3.end,1.1;"), &mut out),
+            Some(ClientEvent::AudioInput(AudioInputEvent::End { stream: 1 }))
+        );
+        assert_eq!(statuses(&out), ["0", "0"]);
+
+        out.clear();
+        assert_eq!(
+            d.decode(&ins(&camera_open), &mut out),
+            Some(ClientEvent::CameraInput(CameraInputEvent::Open {
+                stream: 2,
+                codec: CameraCodec::H264,
+            }))
+        );
+        assert_eq!(
+            d.decode(&ins("4.blob,1.2,4.AQID;"), &mut out),
+            Some(ClientEvent::CameraInput(CameraInputEvent::Data {
+                stream: 2,
+                data: vec![1, 2, 3],
+            }))
+        );
+        assert_eq!(
+            d.decode(&ins("3.end,1.2;"), &mut out),
+            Some(ClientEvent::CameraInput(CameraInputEvent::End {
+                stream: 2
+            }))
+        );
+        assert_eq!(statuses(&out), ["0", "0"]);
+
+        // Detached clears open streams.
+        d.decode(
+            &ins(&InstructionBuilder::new("audio")
+                .arg(3)
+                .str_arg("audio/L16")
+                .finish()),
+            &mut out,
+        );
+        d.decode(
+            &Input {
+                instruction: Instruction::new("nop", Vec::<&str>::new()),
+                received: Instant::now(),
+                from_viewer: false,
+                control: Some(Control::Detached),
+            },
+            &mut out,
+        );
+        assert_eq!(d.decode(&ins("3.end,1.3;"), &mut out), None);
     }
 }

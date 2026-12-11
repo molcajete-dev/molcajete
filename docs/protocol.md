@@ -29,6 +29,7 @@ molcajete speaks the standard Apache Guacamole protocol (`VERSION_1_0_0` through
 | **Session resume** | `molcajete-resume` arg (before `molcajete-binary`); `ready,<id>,resumed`; `resume-timeout` | Gateway, `molcajeted` | Session ends when tunnel closes |
 | **RDP relay** | `select,rdp-relay` with `relay-username`/`relay-password` | Gateway, `molcajeted` | Stock `guacd` rejects with `UNSUPPORTED` |
 | **Display control & terminal hints** | `display-control`, `video-mode`, `link`, `selection`, `text-cursor`, `param.*` | Client, gateway, `molcajeted` | Ignored; menu changes take effect on next connect |
+| **Microphone & camera redirection** | `audio-input`, `camera`, `argv` `"camera"`, `pipe` `"camera"` (`video/x-molcajete-camera-v1`) | Client, gateway, `molcajeted` | Feature switches disabled; `audio-input` / `camera` ignored |
 | **File transfer hints** | Extra `filesystem` flags, `get-error`, `size=` listing param, `max-file-size` | Client, `molcajeted` | Works without sizes, direction hints, or error codes |
 
 ## Binary record framing (`molcajete_protocol::binary`)
@@ -122,5 +123,15 @@ The gateway always strips `video/x-molcajete-egfx-h264-v1` during handshake when
   - `video-mode,<auto|full-screen|"">;`: current video mode (`""` when disabled). Client switches via `argv` stream `video-mode`.
   - `link,<url|"">;` and `selection,<0|1>;`: hovered hyperlink and selection state from `molcajeted`'s SSH terminal.
   - `text-cursor,<visible 0|1>,<x>,<y>,<width>,<height>,<fg>,<bg>;`: the cell of the text cursor of `molcajeted`'s SSH terminal in display pixels, and the terminal's default colours as `rrggbb`. Sent when any of them changes (the cursor moved, the font size or the display changed) and to a client that attaches. `visible` is `0` while the history is scrolled far enough to move the cursor's row out of view; an application hiding the cursor does not clear it. `molcajete-client` puts its input sink there, so that the IME's own window opens next to the cursor, and draws over it what a local IME is composing (`.guac-preedit`) until the composition ends. That text exists on the page only: it is in no recording and no shared view.
+- **RDP microphone redirection (`audio-input`, `MS-RDPEAI`)**: when `enable-audio-input` is set (and `read-only` is false), `molcajeted` registers the `AUDIO_INPUT` dynamic virtual channel and emits server hints to the owner client:
+  - `audio-input,ready;`: channel is open and idle.
+  - `audio-input,open,<rate>,<channels>;`: remote app opened the capture stream with the negotiated sample rate and channel count.
+  - `audio-input,closed;`: remote app closed capture.
+  - The owner client streams 16-bit PCM (`audio/L16;rate=<rate>,channels=<channels>` or `audio/L8;...`) via standard client→server `audio` + `blob` + `end` instructions. Joined viewers and `read-only` sessions are rejected. Both `audio-input` and `camera` instructions are ignored when writing recordings.
+- **RDP camera redirection (`camera`, `MS-RDPECAM`)**: when `enable-camera` is set (and `read-only` is false), `molcajeted` registers the `RDPECAM` dynamic virtual channels:
+  - `camera,ready;`: camera control/device channels are available.
+  - The client attaches or detaches a virtual camera by writing JSON to `argv` stream `"camera"`: `{"enabled": bool, "h264"?: bool, "name"?: string}`.
+  - When a remote app opens the virtual camera, `molcajeted` sends `camera,start,<width>,<height>,<fps>,<h264|mjpeg>;` and stops capture with `camera,stop;`.
+  - The client opens an outbound `pipe` (`pipe,<stream>,video/x-molcajete-camera-v1;codec=<h264|mjpeg>,camera;`) carrying length-prefixed frames (`[u32 BE length][payload]`, max `4 MiB` per frame; H.264 requires Annex B start codes). Joined viewers and `read-only` sessions are rejected.
   - `filesystem,<obj>,<name>,<download 0|1>,<upload 0|1>;`, `get-error,<obj>,<name>,<status>,<msg>;`, and `size=<bytes>` mimetype parameters in directory listings.
   - `param.dpi`, `param.resize-method`, `param.font-size` in `/websocket-tunnel` query strings allow per-browser overrides on connect.

@@ -323,8 +323,12 @@ export function tabBadgeCounts(
     (form.fields['disable-paste'] === 'true' ? 1 : 0);
 
   const canRecord = !isPlugin || Boolean(proto.capabilities?.recording);
+  const deviceFieldCount = proto.fields.filter(
+    f => f.section === 'devices' && form.fields[f.name] === 'true',
+  ).length;
   const features =
     (ft && form.fields[ft] === 'true' ? 1 : 0) +
+    deviceFieldCount +
     (canRecord && (form.recording.record || form.recording.onDemand) ? 1 : 0) +
     (offersIronRdp(form) && (form.rdpClient.client === 'ironrdp' || form.rdpClient.canSwitch) ? 1 : 0);
 

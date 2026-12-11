@@ -265,6 +265,10 @@ pub struct Inner {
     next_out_stream: i32,
     /// Output streams of uploads (see [`Inner::open_upload`]).
     uploads: Vec<i32>,
+    /// Active outbound audio-input stream (`audio` / `blob` / `end`), if open.
+    audio_in_stream: Option<i32>,
+    /// Active outbound camera pipe (`pipe "camera"` / `blob` / `end`), if open.
+    camera_out_stream: Option<i32>,
     keyboard: Keyboard,
     /// What the local IME is composing in the input sink, as of its last
     /// `compositionupdate`, until the composition ends.
@@ -559,6 +563,8 @@ impl Inner {
                 free_out_streams: Vec::new(),
                 next_out_stream: 0,
                 uploads: Vec::new(),
+                audio_in_stream: None,
+                camera_out_stream: None,
                 keyboard: Keyboard::default(),
                 composition: None,
                 text_cursor: None,
@@ -960,6 +966,8 @@ impl Inner {
         self.free_out_streams.clear();
         self.next_out_stream = 0;
         self.uploads.clear();
+        self.audio_in_stream = None;
+        self.camera_out_stream = None;
         self.ping_sent_at = None;
         self.rtt_ms = None;
         self.unstable = false;
@@ -1420,6 +1428,46 @@ impl Inner {
                     ]),
                 );
             }
+            S::Ack {
+                stream,
+                status,
+                message,
+            } if self.audio_in_stream == Some(stream) => {
+                if status.is_error() {
+                    self.audio_in_stream = None;
+                    self.free_out_stream(stream);
+                    self.emit(
+                        "audio-input",
+                        object(&[
+                            ("state", JsValue::from_str("error")),
+                            ("rate", JsValue::NULL),
+                            ("channels", JsValue::NULL),
+                            ("message", JsValue::from_str(message)),
+                        ]),
+                    );
+                }
+            }
+            S::Ack {
+                stream,
+                status,
+                message,
+            } if self.camera_out_stream == Some(stream) => {
+                if status.is_error() {
+                    self.camera_out_stream = None;
+                    self.free_out_stream(stream);
+                    self.emit(
+                        "camera",
+                        object(&[
+                            ("state", JsValue::from_str("error")),
+                            ("width", JsValue::NULL),
+                            ("height", JsValue::NULL),
+                            ("fps", JsValue::NULL),
+                            ("format", JsValue::NULL),
+                            ("message", JsValue::from_str(message)),
+                        ]),
+                    );
+                }
+            }
             S::Ack { stream, status, .. } => {
                 if status.is_error() {
                     self.free_out_stream(stream);
@@ -1507,6 +1555,35 @@ impl Inner {
                     ("name", JsValue::from_str(name)),
                     ("code", JsValue::from(status.code())),
                     ("message", JsValue::from_str(message)),
+                ]),
+            ),
+            S::AudioInput { .. } | S::Camera { .. } if self.replaying => {}
+            S::AudioInput {
+                state,
+                rate,
+                channels,
+            } => self.emit(
+                "audio-input",
+                object(&[
+                    ("state", JsValue::from_str(state)),
+                    ("rate", rate.map_or(JsValue::NULL, JsValue::from)),
+                    ("channels", channels.map_or(JsValue::NULL, JsValue::from)),
+                ]),
+            ),
+            S::Camera {
+                state,
+                width,
+                height,
+                fps,
+                format,
+            } => self.emit(
+                "camera",
+                object(&[
+                    ("state", JsValue::from_str(state)),
+                    ("width", width.map_or(JsValue::NULL, JsValue::from)),
+                    ("height", height.map_or(JsValue::NULL, JsValue::from)),
+                    ("fps", fps.map_or(JsValue::NULL, JsValue::from)),
+                    ("format", format.map_or(JsValue::NULL, JsValue::from_str)),
                 ]),
             ),
             S::Nest { .. } | S::Nop | S::Ready { .. } | S::Required | S::Unknown { .. } => {}
@@ -1770,6 +1847,100 @@ impl Inner {
         if self.uploads.contains(&stream) {
             self.uploads.retain(|&s| s != stream);
             self.send(&InstructionBuilder::new("end").arg(stream).finish());
+        }
+    }
+
+    /// Opens an outbound Guacamole `audio` stream for microphone capture.
+    pub fn start_audio_input(&mut self, mimetype: &str) {
+        self.stop_audio_input();
+        if !self.is_connected() {
+            return;
+        }
+        let stream = self.alloc_out_stream();
+        self.audio_in_stream = Some(stream);
+        self.send(
+            &InstructionBuilder::new("audio")
+                .arg(stream)
+                .str_arg(mimetype)
+                .finish(),
+        );
+    }
+
+    /// Sends raw microphone audio bytes on the active `audio` stream.
+    pub fn send_audio_input(&self, data: &[u8]) {
+        let Some(stream) = self.audio_in_stream else {
+            return;
+        };
+        if !self.is_connected() || data.is_empty() {
+            return;
+        }
+        for chunk in data.chunks(16 * 1024) {
+            self.send(
+                &InstructionBuilder::new("blob")
+                    .arg(stream)
+                    .str_arg(&B64.encode(chunk))
+                    .finish(),
+            );
+        }
+    }
+
+    /// Closes the outbound `audio` stream if open.
+    pub fn stop_audio_input(&mut self) {
+        if let Some(stream) = self.audio_in_stream.take() {
+            if self.is_connected() {
+                self.send(&InstructionBuilder::new("end").arg(stream).finish());
+            }
+            self.free_out_stream(stream);
+        }
+    }
+
+    /// Opens an outbound Guacamole `"camera"` `pipe` stream.
+    pub fn start_camera_stream(&mut self, mimetype: &str) {
+        self.stop_camera_stream();
+        if !self.is_connected() {
+            return;
+        }
+        let stream = self.alloc_out_stream();
+        self.camera_out_stream = Some(stream);
+        self.send(
+            &InstructionBuilder::new("pipe")
+                .arg(stream)
+                .str_arg(mimetype)
+                .str_arg(molcajete_protocol::camera::PIPE_NAME)
+                .finish(),
+        );
+    }
+
+    /// Sends one encoded camera frame prefixed with its 4-byte length header.
+    pub fn send_camera_frame(&self, frame: &[u8]) {
+        let Some(stream) = self.camera_out_stream else {
+            return;
+        };
+        if !self.is_connected() {
+            return;
+        }
+        let mut framed =
+            Vec::with_capacity(molcajete_protocol::camera::FRAME_HEADER_LEN + frame.len());
+        if !molcajete_protocol::camera::write_frame(frame, &mut framed) {
+            return;
+        }
+        for chunk in framed.chunks(16 * 1024) {
+            self.send(
+                &InstructionBuilder::new("blob")
+                    .arg(stream)
+                    .str_arg(&B64.encode(chunk))
+                    .finish(),
+            );
+        }
+    }
+
+    /// Closes the outbound `"camera"` `pipe` stream if open.
+    pub fn stop_camera_stream(&mut self) {
+        if let Some(stream) = self.camera_out_stream.take() {
+            if self.is_connected() {
+                self.send(&InstructionBuilder::new("end").arg(stream).finish());
+            }
+            self.free_out_stream(stream);
         }
     }
 

@@ -29,7 +29,7 @@ export type ParameterField = {
    * Where the field is shown in the form; omitted means the primary
    * Connection tab.
    */
-  section?: 'security' | 'display' | 'visual-effects' | 'input';
+  section?: 'security' | 'display' | 'visual-effects' | 'input' | 'devices';
 };
 
 export type Protocol = {
@@ -302,6 +302,20 @@ export function getProtocols(
             {value: 'ko-kr-qwerty', label: t('connections.protocols.rdp.layout.koKr')},
             {value: 'failsafe', label: t('connections.protocols.rdp.layout.failsafe')},
           ],
+        },
+        {
+          name: 'enable-audio-input',
+          label: t('connections.protocols.rdp.enableAudioInput'),
+          kind: 'switch',
+          description: t('connections.protocols.rdp.enableAudioInputDesc'),
+          section: 'devices',
+        },
+        {
+          name: 'enable-camera',
+          label: t('connections.protocols.rdp.enableCamera'),
+          kind: 'switch',
+          description: t('connections.protocols.rdp.enableCameraDesc'),
+          section: 'devices',
         },
       ],
     },

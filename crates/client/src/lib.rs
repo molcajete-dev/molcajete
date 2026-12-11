@@ -275,6 +275,30 @@ mod wasm_api {
             self.run(|inner| inner.end_upload(stream));
         }
 
+        pub fn start_audio_input(&self, mimetype: &str) {
+            self.run(|inner| inner.start_audio_input(mimetype));
+        }
+
+        pub fn send_audio_input(&self, data: &[u8]) {
+            self.run(|inner| inner.send_audio_input(data));
+        }
+
+        pub fn stop_audio_input(&self) {
+            self.run(|inner| inner.stop_audio_input());
+        }
+
+        pub fn start_camera_stream(&self, mimetype: &str) {
+            self.run(|inner| inner.start_camera_stream(mimetype));
+        }
+
+        pub fn send_camera_frame(&self, frame: &[u8]) {
+            self.run(|inner| inner.send_camera_frame(frame));
+        }
+
+        pub fn stop_camera_stream(&self) {
+            self.run(|inner| inner.stop_camera_stream());
+        }
+
         /// Presses and releases Ctrl+Alt+Delete.
         pub fn send_ctrl_alt_del(&self) {
             self.run(|inner| {

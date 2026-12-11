@@ -92,7 +92,7 @@ The gateway fetches `GET <plugin.url>/manifest.json` with `Authorization: Bearer
 - Supported field `section` values: omitted (Connection tab), `"security"`, `"display"`, `"visual-effects"`, `"input"`.
 - Parameters listed in `secretParameters` or declared with `isSecret: true` / `kind: "password"` are encrypted at rest with AES-256-GCM in the gateway database, omitted from `GET /api/connections/{id}`, and redacted in `molcajete_audit_log`.
 - `client.entryPath` must start with `/`, contain no `.` or `..` segments, and never start with `/internal`. Control characters, `\`, and segments that percent-decode to any of these (`%2e%2e`, `%69nternal`, `a%2Fb`) are refused as well.
-- `client.iframeAllow` is filtered to the allowlist: `fullscreen`, `pointer-lock`, `gamepad`, `autoplay`, `clipboard-read`, `clipboard-write`, `microphone`, `hid`, `usb`.
+- `client.iframeAllow` is filtered to the allowlist: `fullscreen`, `pointer-lock`, `gamepad`, `autoplay`, `clipboard-read`, `clipboard-write`, `microphone`, `camera`, `hid`, `usb`.
 
 ## Gateway ↔ Plugin Internal API
 

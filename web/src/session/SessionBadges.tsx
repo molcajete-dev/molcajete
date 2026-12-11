@@ -6,7 +6,7 @@ import {Kbd} from '@astryxdesign/core/Kbd';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Text} from '@astryxdesign/core/Text';
 import type {ReactNode} from 'react';
-import {EyeIcon, SpeakerXMarkIcon} from '@heroicons/react/24/outline';
+import {EyeIcon, MicrophoneIcon, SpeakerXMarkIcon, VideoCameraIcon} from '@heroicons/react/24/outline';
 import {useT} from '../i18n';
 import {formatParts} from '../i18n/formatParts';
 import {formatStats, type SessionStats} from './client';
@@ -146,6 +146,42 @@ export function RecordingBadge() {
       <HStack gap={2} vAlign="center">
         <StatusDot variant="error" label={t('session.badges.recording')} isPulsing />
         <Text>{t('session.badges.recording')}</Text>
+      </HStack>
+    </Card>
+  );
+}
+
+/** Says that the local microphone is enabled for the remote session. */
+export function MicrophoneBadge({isActive}: {isActive: boolean}) {
+  const t = useT();
+  return (
+    <Card padding={2} elevation="med">
+      <HStack gap={2} vAlign="center">
+        <StatusDot
+          variant={isActive ? 'success' : 'accent'}
+          label={t('session.badges.microphone')}
+          isPulsing={isActive}
+        />
+        <Icon icon={MicrophoneIcon} color="secondary" size="sm" />
+        <Text>{t('session.badges.microphone')}</Text>
+      </HStack>
+    </Card>
+  );
+}
+
+/** Says that the local camera is enabled for the remote session. */
+export function CameraBadge({isActive}: {isActive: boolean}) {
+  const t = useT();
+  return (
+    <Card padding={2} elevation="med">
+      <HStack gap={2} vAlign="center">
+        <StatusDot
+          variant={isActive ? 'success' : 'accent'}
+          label={t('session.badges.camera')}
+          isPulsing={isActive}
+        />
+        <Icon icon={VideoCameraIcon} color="secondary" size="sm" />
+        <Text>{t('session.badges.camera')}</Text>
       </HStack>
     </Card>
   );

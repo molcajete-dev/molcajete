@@ -10,6 +10,25 @@ export type ConnectionStatus =
   | {kind: 'disconnected'}
   | {kind: 'failed'; title: string; detail: string};
 
+export type AudioInputState = {
+  available: boolean;
+  capturing: boolean;
+  rate: number | null;
+  channels: number | null;
+};
+
+export type CameraStreamSpec = {
+  width: number;
+  height: number;
+  fps: number;
+  format: 'h264' | 'mjpeg';
+};
+
+export type CameraState = {
+  available: boolean;
+  streaming: CameraStreamSpec | null;
+};
+
 export type SessionState = {
   status: ConnectionStatus;
   /** Parameters the server asked for (`required`), or null. */
@@ -26,6 +45,10 @@ export type SessionState = {
   videoMode: VideoMode | null;
   /** An audio stream is open, but the browser plays nothing until a click or key press. */
   isAudioBlocked: boolean;
+  /** Microphone redirection state (`molcajeted`, RDP). */
+  audioInput: AudioInputState;
+  /** Camera redirection state (`molcajeted`, RDP). */
+  camera: CameraState;
   /** Modifiers held from the key bar. */
   modifiers: HeldModifiers;
 };
@@ -41,6 +64,8 @@ type Action =
   | {type: 'failed'; title: string; detail: string};
 
 const NO_MODIFIERS: HeldModifiers = {ctrl: 'off', alt: 'off', shift: 'off', meta: 'off'};
+const NO_AUDIO_INPUT: AudioInputState = {available: false, capturing: false, rate: null, channels: null};
+const NO_CAMERA: CameraState = {available: false, streaming: null};
 
 const initialState: SessionState = {
   status: {kind: 'connecting'},
@@ -52,6 +77,8 @@ const initialState: SessionState = {
   link: null,
   videoMode: null,
   isAudioBlocked: false,
+  audioInput: NO_AUDIO_INPUT,
+  camera: NO_CAMERA,
   modifiers: NO_MODIFIERS,
 };
 
@@ -103,6 +130,8 @@ export function reduce(state: SessionState, action: Action, t: TranslateFn = tra
           link: null,
           modifiers: NO_MODIFIERS,
           videoMode: null,
+          audioInput: NO_AUDIO_INPUT,
+          camera: NO_CAMERA,
         };
       if (action.detail === 'waiting' && !isReconnecting) return {...state, status: {kind: 'connecting'}};
       if (action.detail === 'connected') return {...state, status: {kind: 'connected'}};
@@ -152,6 +181,47 @@ export function reduce(state: SessionState, action: Action, t: TranslateFn = tra
       return {...state, link: action.detail};
     case 'audio':
       return {...state, isAudioBlocked: action.detail.blocked};
+    case 'audio-input': {
+      const {state: kind, rate, channels} = action.detail;
+      if (kind === 'ready') {
+        return {...state, audioInput: {...NO_AUDIO_INPUT, available: true}};
+      }
+      if (kind === 'open') {
+        return {
+          ...state,
+          audioInput: {available: true, capturing: true, rate, channels},
+        };
+      }
+      if (kind === 'closed') {
+        return {
+          ...state,
+          audioInput: {available: true, capturing: false, rate: null, channels: null},
+        };
+      }
+      if (kind === 'unavailable') {
+        return {...state, audioInput: NO_AUDIO_INPUT};
+      }
+      return state;
+    }
+    case 'camera': {
+      const {state: kind, width, height, fps, format} = action.detail;
+      if (kind === 'ready') {
+        return {...state, camera: {available: true, streaming: null}};
+      }
+      if (kind === 'start' && width && height && fps && format) {
+        return {
+          ...state,
+          camera: {available: true, streaming: {width, height, fps, format}},
+        };
+      }
+      if (kind === 'stop') {
+        return {...state, camera: {available: state.camera.available, streaming: null}};
+      }
+      if (kind === 'unavailable') {
+        return {...state, camera: NO_CAMERA};
+      }
+      return state;
+    }
     case 'modifiers':
       return {...state, modifiers: {...NO_MODIFIERS, ...action.detail}};
     case 'reconnecting':

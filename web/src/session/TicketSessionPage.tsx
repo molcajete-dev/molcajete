@@ -37,6 +37,8 @@ export default function TicketSessionPage({ticket}: {ticket: string}) {
         readOnly,
         disableCopy,
         disablePaste,
+        enableAudioInput,
+        enableCamera,
         desktopKeyBar,
         pluginId,
       } = info.data;
@@ -53,6 +55,10 @@ export default function TicketSessionPage({ticket}: {ticket: string}) {
               protocol,
               display: {dpi, resizeMethod, fontSize},
               restrictions: {readOnly, disableCopy, disablePaste},
+              media: {
+                audioInput: enableAudioInput ?? false,
+                camera: enableCamera ?? false,
+              },
               desktopKeyBar: desktopKeyBar ?? false,
             },
           }}

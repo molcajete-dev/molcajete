@@ -159,6 +159,8 @@ pub struct TicketInfo {
     read_only: bool,
     disable_copy: bool,
     disable_paste: bool,
+    enable_audio_input: bool,
+    enable_camera: bool,
     desktop_key_bar: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     plugin_id: Option<String>,
@@ -227,6 +229,8 @@ pub async fn info(
         read_only: flag("read-only"),
         disable_copy: flag("disable-copy"),
         disable_paste: flag("disable-paste"),
+        enable_audio_input: flag("enable-audio-input"),
+        enable_camera: flag("enable-camera"),
         desktop_key_bar,
         plugin_id,
         expires_at: found.expires_at,

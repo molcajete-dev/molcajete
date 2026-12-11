@@ -307,6 +307,20 @@ pub enum ServerInstruction<'a> {
     },
 
     // ---- Session control -----------------------------------------------
+    /// Audio input (microphone) redirection state from `molcajeted` (RDP).
+    AudioInput {
+        state: &'a str,
+        rate: Option<u32>,
+        channels: Option<u16>,
+    },
+    /// Camera redirection state from `molcajeted` (RDP).
+    Camera {
+        state: &'a str,
+        width: Option<u32>,
+        height: Option<u32>,
+        fps: Option<f64>,
+        format: Option<&'a str>,
+    },
     Disconnect,
     /// Whether the server can change the remote display's size and scale
     /// during the session (molcajeted, RDP). Stock guacd never sends it.
@@ -683,6 +697,27 @@ impl<'a> ServerInstruction<'a> {
                 layer: d.i32(1)?,
                 mimetype: d.s(2),
             },
+            "audio-input" => S::AudioInput {
+                state: d.s(0),
+                rate: parse_int(d.s(1))
+                    .and_then(|v| (v > 0).then(|| v.min(u32::MAX as i64) as u32)),
+                channels: parse_int(d.s(2))
+                    .and_then(|v| (v > 0).then(|| v.min(u16::MAX as i64) as u16)),
+            },
+            "camera" => S::Camera {
+                state: d.s(0),
+                width: parse_int(d.s(1))
+                    .and_then(|v| (v > 0).then(|| v.min(u32::MAX as i64) as u32)),
+                height: parse_int(d.s(2))
+                    .and_then(|v| (v > 0).then(|| v.min(u32::MAX as i64) as u32)),
+                fps: d
+                    .s(3)
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v > 0.0),
+                format: Some(d.s(4)).filter(|s| !s.is_empty()),
+            },
             "disconnect" => S::Disconnect,
             "display-control" => S::DisplayControl {
                 available: d.s(0) == "1",
@@ -911,6 +946,51 @@ mod tests {
         );
         let short = Instruction::new("text-cursor", ["1"]);
         assert!(ServerInstruction::decode(&&short).is_err());
+    }
+
+    #[test]
+    fn audio_input_and_camera() {
+        let ready = Instruction::new("audio-input", ["ready"]);
+        assert_eq!(
+            ServerInstruction::decode(&&ready).unwrap(),
+            ServerInstruction::AudioInput {
+                state: "ready",
+                rate: None,
+                channels: None,
+            }
+        );
+        let open = Instruction::new("audio-input", ["open", "48000", "1"]);
+        assert_eq!(
+            ServerInstruction::decode(&&open).unwrap(),
+            ServerInstruction::AudioInput {
+                state: "open",
+                rate: Some(48_000),
+                channels: Some(1),
+            }
+        );
+
+        let cam_ready = Instruction::new("camera", ["ready"]);
+        assert_eq!(
+            ServerInstruction::decode(&&cam_ready).unwrap(),
+            ServerInstruction::Camera {
+                state: "ready",
+                width: None,
+                height: None,
+                fps: None,
+                format: None,
+            }
+        );
+        let cam_start = Instruction::new("camera", ["start", "640", "480", "30", "h264"]);
+        assert_eq!(
+            ServerInstruction::decode(&&cam_start).unwrap(),
+            ServerInstruction::Camera {
+                state: "start",
+                width: Some(640),
+                height: Some(480),
+                fps: Some(30.0),
+                format: Some("h264"),
+            }
+        );
     }
 
     #[test]

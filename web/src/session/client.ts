@@ -85,6 +85,28 @@ export type SessionEvent =
   | {type: 'copy'; detail: {ok: boolean}}
   /** Whether an audio stream is open while the browser holds its sound back until a click or key press. */
   | {type: 'audio'; detail: {blocked: boolean}}
+  /** Microphone redirection state (`molcajeted`, RDP). */
+  | {
+      type: 'audio-input';
+      detail: {
+        state: 'ready' | 'open' | 'closed' | 'unavailable' | 'error';
+        rate: number | null;
+        channels: number | null;
+        message?: string;
+      };
+    }
+  /** Camera redirection state (`molcajeted`, RDP). */
+  | {
+      type: 'camera';
+      detail: {
+        state: 'ready' | 'start' | 'stop' | 'unavailable' | 'error';
+        width: number | null;
+        height: number | null;
+        fps: number | null;
+        format: 'h264' | 'mjpeg' | null;
+        message?: string;
+      };
+    }
   /** A filesystem the server exposes for file transfer (SFTP, the RDP drive). */
   | {type: 'filesystem'; detail: Filesystem}
   | {type: 'filesystem-removed'; detail: {object: number}}
@@ -130,6 +152,12 @@ export interface MolcajeteSession {
   /** Copy, paste and link shortcuts of terminals; other protocols get those keys as they are. */
   set_terminal_shortcuts(enabled: boolean): void;
   send_argv(name: string, value: string): void;
+  start_audio_input(mimetype: string): void;
+  send_audio_input(data: Uint8Array): void;
+  stop_audio_input(): void;
+  start_camera_stream(mimetype: string): void;
+  send_camera_frame(frame: Uint8Array): void;
+  stop_camera_stream(): void;
   send_ctrl_alt_del(): void;
   /** Presses and releases a key (an X11 keysym) with the held modifiers. */
   press_key(keysym: number): void;

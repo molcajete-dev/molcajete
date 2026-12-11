@@ -721,6 +721,13 @@ export class MolcajeteSession {
     this.#worker?.postMessage({ type: "call", method, args });
   }
 
+  #postBytes(method, bytes) {
+    if (!this.#worker) return;
+    const owned =
+      bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes : bytes.slice();
+    this.#worker.postMessage({ type: "call", method, args: [owned] }, [owned.buffer]);
+  }
+
   #listen(target, type, handler, options = {}) {
     target.addEventListener(type, handler, options);
     this.#listeners.push(() => target.removeEventListener(type, handler, options));
@@ -923,6 +930,32 @@ export class MolcajeteSession {
 
   send_argv(name, value) {
     this.call("send_argv", name, value);
+  }
+
+  start_audio_input(mimetype) {
+    this.call("start_audio_input", mimetype);
+  }
+
+  send_audio_input(data) {
+    if (this.#client) this.#client.send_audio_input(data);
+    else this.#postBytes("send_audio_input", data);
+  }
+
+  stop_audio_input() {
+    this.call("stop_audio_input");
+  }
+
+  start_camera_stream(mimetype) {
+    this.call("start_camera_stream", mimetype);
+  }
+
+  send_camera_frame(frame) {
+    if (this.#client) this.#client.send_camera_frame(frame);
+    else this.#postBytes("send_camera_frame", frame);
+  }
+
+  stop_camera_stream() {
+    this.call("stop_camera_stream");
   }
 
   send_ctrl_alt_del() {

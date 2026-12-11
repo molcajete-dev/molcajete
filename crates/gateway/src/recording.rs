@@ -115,7 +115,7 @@ impl Encoder {
     pub fn server_instruction(&mut self, raw: &RawInstruction<'_>, now_ms: i64) {
         let stream = |index: usize| raw.arg(index).parse::<i32>().ok();
         match raw.opcode() {
-            "" | "filesystem" | "undefine" | "get-error" => {}
+            "" | "filesystem" | "undefine" | "get-error" | "audio-input" | "camera" => {}
             "mouse" if self.skip_daemon_mouse => {}
             "body" => self.file_streams.extend(stream(1)),
             "file" => self.file_streams.extend(stream(0)),
@@ -960,5 +960,19 @@ mod tests {
             recording.file_name = bad.into();
             assert_eq!(file_path(dir, &recording), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn excludes_audio_input_and_camera_control_instructions() {
+        let mut enc = Encoder::new(true, false);
+        let feed =
+            b"11.audio-input,5.ready;6.camera,5.start,3.640,3.480,2.30,4.h264;4.sync,4.1000;";
+        let mut parser = molcajete_protocol::Parser::new();
+        parser.feed(feed);
+        while let Ok(Some(raw)) = parser.next_raw() {
+            enc.server_instruction(&raw, 1000);
+        }
+        let written = String::from_utf8(enc.take()).unwrap();
+        assert_eq!(written, "4.sync,4.1000;");
     }
 }

@@ -32,14 +32,24 @@ import SessionGuide from './SessionGuide';
 import {readPreference, writePreference} from './storage';
 import {
   AudioHint,
+  CameraBadge,
   CornerBadges,
   LinkStatus,
+  MicrophoneBadge,
   ReadOnlyBadge,
   RecordingBadge,
   StatsPanel,
   UnstableNotice,
   WatchersNotice,
 } from './SessionBadges';
+import {CameraCapture, classifyCameraError, detectH264EncodeSupport, isCameraSupported} from './camera';
+import {
+  MicrophoneCapture,
+  classifyMicrophoneError,
+  isMicrophoneSupported,
+  type MediaDeviceOption,
+} from './microphone';
+import type {DeviceControl} from './DeviceMenuSection';
 import {newPageId, useSharedSession, type Participant} from './sharing';
 import {unlockAudio} from './audio';
 import {hasLinks, isTerminal} from './terminal';
@@ -121,6 +131,18 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
   const [hasSeenTerminalGuide, setHasSeenTerminalGuide] = useState(() =>
     readPreference('terminalGuideSeen', false),
   );
+  const [micEnabled, setMicEnabled] = useState(false);
+  const [micBusy, setMicBusy] = useState(false);
+  const [micError, setMicError] = useState<string | null>(null);
+  const [micDevices, setMicDevices] = useState<MediaDeviceOption[]>([]);
+  const [micDeviceId, setMicDeviceId] = useState('');
+  const [camEnabled, setCamEnabled] = useState(false);
+  const [camBusy, setCamBusy] = useState(false);
+  const [camError, setCamError] = useState<string | null>(null);
+  const [camDevices, setCamDevices] = useState<MediaDeviceOption[]>([]);
+  const [camDeviceId, setCamDeviceId] = useState('');
+  const micRef = useRef<MicrophoneCapture | null>(null);
+  const camRef = useRef<CameraCapture | null>(null);
   const terminal = isTerminal(protocol);
   // A device used by finger: no shortcuts, and the key bar unless this browser chose otherwise.
   const isCoarsePointer = useMediaQuery('(pointer: coarse)');
@@ -192,6 +214,26 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
         onCopyShortcut(event.detail.ok);
       }
       if (event.type === 'zoom') onZoom.current(event.detail.delta);
+      if (
+        (event.type === 'state' && (event.detail === 'connecting' || event.detail === 'disconnected')) ||
+        event.type === 'error' ||
+        event.type === 'interrupted'
+      ) {
+        micRef.current?.stop();
+        camRef.current?.close();
+        setMicEnabled(false);
+        setCamEnabled(false);
+      }
+      if (event.type === 'audio-input' && event.detail.state === 'error') {
+        micRef.current?.stop();
+        setMicEnabled(false);
+        setMicError(event.detail.message ?? translate('session.devices.micError'));
+      }
+      if (event.type === 'camera' && event.detail.state === 'error') {
+        camRef.current?.close();
+        setCamEnabled(false);
+        setCamError(event.detail.message ?? translate('session.devices.cameraError'));
+      }
     },
     [dispatch, dispatchFiles, handleRemoteClipboard, noteLocalWritten, onCopyShortcut, showToast],
   );
@@ -347,6 +389,164 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
 
   const {status} = session;
   const isConnected = status.kind === 'connected';
+
+  const stopMicrophone = useCallback(() => {
+    micRef.current?.stop();
+    client()?.stop_audio_input();
+    setMicEnabled(false);
+  }, [client]);
+
+  const startMicrophone = useCallback(
+    async (deviceId?: string) => {
+      const c = client();
+      if (!c) return;
+      setMicBusy(true);
+      setMicError(null);
+      try {
+        const mic = (micRef.current ??= new MicrophoneCapture());
+        const started = await mic.start({
+          sampleRate: session.audioInput.rate ?? 48_000,
+          deviceId,
+          onChunk: chunk => client()?.send_audio_input(chunk),
+          onEnded: () => stopMicrophone(),
+        });
+        c.start_audio_input(`audio/L16;rate=${started.sampleRate},channels=1`);
+        setMicEnabled(true);
+        setMicDevices(started.devices);
+        setMicDeviceId(started.selectedDeviceId);
+      } catch (err) {
+        micRef.current?.stop();
+        setMicEnabled(false);
+        setMicError(classifyMicrophoneError(err));
+      } finally {
+        setMicBusy(false);
+      }
+    },
+    [client, session.audioInput.rate, stopMicrophone],
+  );
+
+  const stopCamera = useCallback(
+    (notifyServer = true) => {
+      camRef.current?.close();
+      client()?.stop_camera_stream();
+      if (notifyServer) {
+        client()?.send_argv('camera', JSON.stringify({enabled: false}));
+      }
+      setCamEnabled(false);
+    },
+    [client],
+  );
+
+  const startCamera = useCallback(
+    async (deviceId?: string) => {
+      const c = client();
+      if (!c) return;
+      setCamBusy(true);
+      setCamError(null);
+      try {
+        const cam = (camRef.current ??= new CameraCapture());
+        const opened = await cam.open(deviceId, () => stopCamera());
+        const h264 = await detectH264EncodeSupport();
+        c.send_argv('camera', JSON.stringify({enabled: true, h264, name: opened.label}));
+        setCamEnabled(true);
+        setCamDevices(opened.devices);
+        setCamDeviceId(opened.selectedDeviceId);
+      } catch (err) {
+        camRef.current?.close();
+        setCamEnabled(false);
+        setCamError(classifyCameraError(err));
+      } finally {
+        setCamBusy(false);
+      }
+    },
+    [client, stopCamera],
+  );
+
+  useEffect(() => {
+    const c = client();
+    if (!isConnected || !camEnabled || !session.camera.streaming || !c || !camRef.current) {
+      camRef.current?.stopEncoding();
+      c?.stop_camera_stream();
+      return;
+    }
+    const {width, height, fps, format} = session.camera.streaming;
+    c.start_camera_stream(`video/x-molcajete-camera-v1;codec=${format}`);
+    void camRef.current.startEncoding({
+      width,
+      height,
+      fps,
+      format,
+      onFrame: frame => client()?.send_camera_frame(frame),
+    });
+    return () => {
+      camRef.current?.stopEncoding();
+      client()?.stop_camera_stream();
+    };
+  }, [isConnected, camEnabled, session.camera.streaming, client]);
+
+  useEffect(() => {
+    if (!isConnected) {
+      micRef.current?.stop();
+      camRef.current?.close();
+    }
+  }, [isConnected]);
+
+  useEffect(
+    () => () => {
+      micRef.current?.stop();
+      camRef.current?.close();
+    },
+    [],
+  );
+
+  const microphoneControl: DeviceControl | null =
+    isConnected &&
+    protocol === 'rdp' &&
+    !restrictions.readOnly &&
+    session.audioInput.available &&
+    isMicrophoneSupported()
+      ? {
+          isEnabled: micEnabled,
+          isActive: micEnabled && session.audioInput.capturing,
+          isBusy: micBusy,
+          error: micError,
+          devices: micDevices,
+          selectedDeviceId: micDeviceId,
+          onToggle: enabled => {
+            if (enabled) void startMicrophone(micDeviceId || undefined);
+            else stopMicrophone();
+          },
+          onDeviceChange: id => {
+            setMicDeviceId(id);
+            if (micEnabled) void startMicrophone(id);
+          },
+        }
+      : null;
+
+  const cameraControl: DeviceControl | null =
+    isConnected &&
+    protocol === 'rdp' &&
+    !restrictions.readOnly &&
+    session.camera.available &&
+    isCameraSupported()
+      ? {
+          isEnabled: camEnabled,
+          isActive: camEnabled && session.camera.streaming !== null,
+          isBusy: camBusy,
+          error: camError,
+          devices: camDevices,
+          selectedDeviceId: camDeviceId,
+          onToggle: enabled => {
+            if (enabled) void startCamera(camDeviceId || undefined);
+            else stopCamera();
+          },
+          onDeviceChange: id => {
+            setCamDeviceId(id);
+            if (camEnabled) void startCamera(id);
+          },
+        }
+      : null;
+
   const keyboardCapture = useKeyboardCapture(isConnected);
   useBeforeUnload(isConnected);
   const canCaptureKeyboard = keyboardCapture.isSupported && !restrictions.readOnly;
@@ -441,6 +641,8 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
       <CornerBadges>
         {isConnected && restrictions.readOnly && <ReadOnlyBadge />}
         {shared?.recording.active && <RecordingBadge />}
+        {isConnected && micEnabled && <MicrophoneBadge isActive={session.audioInput.capturing} />}
+        {isConnected && camEnabled && <CameraBadge isActive={session.camera.streaming !== null} />}
         {participants && participants.length > 0 && (
           <WatchersNotice administrators={administrators} others={participants.length} />
         )}
@@ -551,6 +753,8 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
         onSharedChange={reloadShared}
         activeTransferCount={files.transfers.filter(tr => tr.state === 'active').length}
         onOpenFiles={files.filesystems.length > 0 ? openFiles : null}
+        microphone={microphoneControl}
+        camera={cameraControl}
       />
 
       <FilesDrawer

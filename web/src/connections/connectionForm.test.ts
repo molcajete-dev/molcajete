@@ -368,12 +368,13 @@ describe('tabs and badges', () => {
         'enable-wallpaper': 'true',
         'read-only': 'true',
         'enable-drive': 'true',
+        'enable-camera': 'true',
         'jump-hosts': 'jump@bastion',
       },
     };
     expect(tabBadgeCounts(configured)).toEqual({
       display: 5, // wallpaper + dpi + server-layout + desktopKeyBar + read-only
-      features: 2, // enable-drive + ironrdp
+      features: 3, // enable-drive + enable-camera + ironrdp
       advanced: 5, // jump-hosts + guacdHost + timeout + sftp-password + color-depth
     });
 
@@ -382,7 +383,7 @@ describe('tabs and badges', () => {
       ...configured,
       recording: {...configured.recording, record: true},
     };
-    expect(tabBadgeCounts(recorded).features).toBe(2); // enable-drive + recording
+    expect(tabBadgeCounts(recorded).features).toBe(3); // enable-drive + enable-camera + recording
   });
 
   test('merges plugin protocols, resolves localized fields, and strips guacd/recording for plugins', () => {

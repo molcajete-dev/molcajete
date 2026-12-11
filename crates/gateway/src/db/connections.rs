@@ -125,6 +125,9 @@ pub struct ConnectionSummary {
     pub read_only: bool,
     pub disable_copy: bool,
     pub disable_paste: bool,
+    /// Opt-in RDP microphone and camera redirection switches.
+    pub enable_audio_input: bool,
+    pub enable_camera: bool,
     /// The [`attributes::IRONRDP_DEFAULT`] and
     /// [`attributes::IRONRDP_SWITCH`] flags, so the session page knows
     /// which client to start and whether it can switch.
@@ -176,6 +179,8 @@ impl Database {
                       fs.parameter_value AS font_size, \
                       ro.parameter_value AS read_only, dc.parameter_value AS disable_copy, \
                       dp.parameter_value AS disable_paste, \
+                      eai.parameter_value AS enable_audio_input, \
+                      ec.parameter_value AS enable_camera, \
                       ird.attribute_value AS ironrdp_default, \
                       irs.attribute_value AS ironrdp_switch, \
                       dkb.attribute_value AS desktop_key_bar \
@@ -199,6 +204,12 @@ impl Database {
                       LEFT JOIN molcajete_connection_parameter dp \
                         ON dp.connection_id = c.connection_id \
                         AND dp.parameter_name = 'disable-paste' \
+                      LEFT JOIN molcajete_connection_parameter eai \
+                        ON eai.connection_id = c.connection_id \
+                        AND eai.parameter_name = 'enable-audio-input' \
+                      LEFT JOIN molcajete_connection_parameter ec \
+                        ON ec.connection_id = c.connection_id \
+                        AND ec.parameter_name = 'enable-camera' \
                       LEFT JOIN molcajete_connection_attribute ird \
                         ON ird.connection_id = c.connection_id \
                         AND ird.attribute_name = 'ironrdp-default' \
@@ -241,6 +252,8 @@ impl Database {
                     read_only: flag(row, "read_only")?,
                     disable_copy: flag(row, "disable_copy")?,
                     disable_paste: flag(row, "disable_paste")?,
+                    enable_audio_input: flag(row, "enable_audio_input")?,
+                    enable_camera: flag(row, "enable_camera")?,
                     ironrdp_default: flag(row, "ironrdp_default")?,
                     ironrdp_switch: flag(row, "ironrdp_switch")?,
                     desktop_key_bar: flag(row, "desktop_key_bar")?,
@@ -775,6 +788,12 @@ mod tests {
                 .parameters
                 .insert("resize-method".into(), "display-update".into());
             changed.parameters.insert("font-size".into(), "10".into());
+            changed
+                .parameters
+                .insert("enable-audio-input".into(), "true".into());
+            changed
+                .parameters
+                .insert("enable-camera".into(), "true".into());
             assert_eq!(
                 db.update_connection(&changed).await.unwrap(),
                 as_read(changed),
@@ -831,9 +850,13 @@ mod tests {
             );
             assert_eq!(summaries[1].font_size.as_deref(), Some("10"), "{name}");
             assert!(summaries[1].desktop_key_bar, "{name}");
+            assert!(summaries[1].enable_audio_input, "{name}");
+            assert!(summaries[1].enable_camera, "{name}");
             assert_eq!(summaries[0].font_size, None, "{name}");
             assert!(!summaries[0].read_only, "{name}");
             assert!(!summaries[0].desktop_key_bar, "{name}");
+            assert!(!summaries[0].enable_audio_input, "{name}");
+            assert!(!summaries[0].enable_camera, "{name}");
             assert_eq!(
                 (
                     summaries[0].dpi.as_deref(),

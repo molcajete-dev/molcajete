@@ -31,6 +31,7 @@ export const koSession = {
   'session.ironrdp.menuDescription':
     '이 세션은 브라우저에서 IronRDP를 실행합니다. 녹화, 공유, 파일 패널 및 성능 통계는 molcajete 클라이언트에서 제공됩니다.',
   'session.ironrdp.reconnectWithMolcajete': 'molcajete로 다시 연결',
+  'session.ironrdp.cameraRequestedToast': '원격 앱이 카메라를 요청했습니다. 세션 메뉴에서 카메라를 켜세요.',
 
   'session.ticket.cannotOpenTitle': '이 링크를 열 수 없습니다',
 
@@ -152,6 +153,8 @@ export const koSession = {
   'session.badges.audioHint': '소리를 켜려면 클릭하거나 아무 키나 누르세요',
   'session.badges.readOnly': '읽기 전용',
   'session.badges.recording': '녹화 중',
+  'session.badges.microphone': '마이크 켜짐',
+  'session.badges.camera': '카메라 켜짐',
 
   'session.guide.touchTitle': '터치로 터미널 사용하기',
   'session.guide.touchSubtitle': '입력, 스크롤, 복사 및 세션 메뉴 안내입니다.',
@@ -266,4 +269,22 @@ export const koSession = {
   'session.plugin.startFailedTitle': '플러그인 세션을 시작할 수 없습니다',
   'session.plugin.menuDescription':
     '이 세션은 외부 프로토콜 플러그인으로 실행되고 있습니다. 녹화 및 세션 공유는 플러그인이 지원하는 경우에만 제공됩니다.',
+
+  'session.devices.heading': '장치',
+  'session.devices.microphone': '마이크',
+  'session.devices.microphoneDescription': '브라우저 마이크 입력을 원격 세션으로 전달합니다.',
+  'session.devices.microphoneWaiting': '준비됨 · 원격 앱의 녹음 요청을 기다리는 중입니다.',
+  'session.devices.microphoneActive': '원격 세션으로 마이크 오디오를 전송하는 중입니다.',
+  'session.devices.microphoneDevice': '마이크 장치',
+  'session.devices.micDenied': '브라우저에서 마이크 권한이 차단되었습니다.',
+  'session.devices.micNotFound': '사용 가능한 마이크를 찾을 수 없습니다.',
+  'session.devices.micError': '마이크 캡처를 시작할 수 없습니다.',
+  'session.devices.camera': '카메라',
+  'session.devices.cameraDescription': '브라우저 웹캠을 원격 세션과 공유합니다.',
+  'session.devices.cameraWaiting': '준비됨 · 원격 앱이 카메라를 열기를 기다리는 중입니다.',
+  'session.devices.cameraActive': '원격 세션으로 카메라 영상을 전송하는 중입니다.',
+  'session.devices.cameraDevice': '카메라 장치',
+  'session.devices.cameraDenied': '브라우저에서 카메라 권한이 차단되었습니다.',
+  'session.devices.cameraNotFound': '사용 가능한 카메라를 찾을 수 없습니다.',
+  'session.devices.cameraError': '카메라 캡처를 시작할 수 없습니다.',
 } as const satisfies Record<keyof typeof enSession, string>;
