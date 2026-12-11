@@ -42,11 +42,20 @@ import {
   UnstableNotice,
   WatchersNotice,
 } from './SessionBadges';
-import {CameraCapture, classifyCameraError, detectH264EncodeSupport, isCameraSupported} from './camera';
+import {
+  CameraCapture,
+  classifyCameraError,
+  detectH264EncodeSupport,
+  isCameraSupported,
+  listVideoInputDevices,
+} from './camera';
 import {
   MicrophoneCapture,
   classifyMicrophoneError,
   isMicrophoneSupported,
+  isStaleDeviceError,
+  listAudioInputDevices,
+  reconcileSelectedDeviceId,
   type MediaDeviceOption,
 } from './microphone';
 import type {DeviceControl} from './DeviceMenuSection';
@@ -417,6 +426,7 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
       } catch (err) {
         micRef.current?.stop();
         setMicEnabled(false);
+        if (deviceId && isStaleDeviceError(err)) setMicDeviceId('');
         setMicError(classifyMicrophoneError(err));
       } finally {
         setMicBusy(false);
@@ -454,6 +464,7 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
       } catch (err) {
         camRef.current?.close();
         setCamEnabled(false);
+        if (deviceId && isStaleDeviceError(err)) setCamDeviceId('');
         setCamError(classifyCameraError(err));
       } finally {
         setCamBusy(false);
@@ -483,6 +494,34 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
       client()?.stop_camera_stream();
     };
   }, [isConnected, camEnabled, session.camera.streaming, client]);
+
+  useEffect(() => {
+    if (!isConnected || protocol !== 'rdp') return;
+    const mediaDevices = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+    if (!mediaDevices?.addEventListener) return;
+    let cancelled = false;
+    const syncDevices = () => {
+      void listAudioInputDevices()
+        .then(devices => {
+          if (cancelled) return;
+          setMicDevices(devices);
+          setMicDeviceId(prev => reconcileSelectedDeviceId(prev, devices));
+        })
+        .catch(() => {});
+      void listVideoInputDevices()
+        .then(devices => {
+          if (cancelled) return;
+          setCamDevices(devices);
+          setCamDeviceId(prev => reconcileSelectedDeviceId(prev, devices));
+        })
+        .catch(() => {});
+    };
+    mediaDevices.addEventListener('devicechange', syncDevices);
+    return () => {
+      cancelled = true;
+      mediaDevices.removeEventListener('devicechange', syncDevices);
+    };
+  }, [isConnected, protocol]);
 
   useEffect(() => {
     if (!isConnected) {
