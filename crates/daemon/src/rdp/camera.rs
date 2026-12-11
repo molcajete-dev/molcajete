@@ -170,11 +170,42 @@ fn flush(sink: &SampleSink, held: &mut VecDeque<Vec<u8>>, restart: Option<&Resta
     sent && held.is_empty()
 }
 
+/// Sets `constraint_set1_flag` on plain Baseline SPS NALs (`profile_idc` 66)
+/// so Windows RDPECAM accepts encoders that emit `42 00 <level>`.
+fn normalize_baseline_sps(frame: &mut [u8]) {
+    let mut i = 0;
+    while i + 3 < frame.len() {
+        let start = if frame[i] == 0 && frame[i + 1] == 0 {
+            if frame[i + 2] == 1 {
+                Some(i + 3)
+            } else if frame[i + 2] == 0 && frame[i + 3] == 1 {
+                Some(i + 4)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let Some(start) = start else {
+            i += 1;
+            continue;
+        };
+        if start + 3 < frame.len()
+            && (frame[start] & 0x9F) == 7
+            && frame[start + 1] == 0x42
+            && frame[start + 3] != 0
+        {
+            frame[start + 2] |= 0x40;
+        }
+        i = start + 1;
+    }
+}
+
 #[derive(Clone, Default)]
 struct CameraSink(Arc<Mutex<Frames>>);
 
 impl CameraSink {
-    fn push(&self, sample: Vec<u8>) -> bool {
+    fn push(&self, mut sample: Vec<u8>) -> bool {
         let Ok(mut guard) = self.0.lock() else {
             return false;
         };
@@ -194,7 +225,7 @@ impl CameraSink {
                 restart.send();
                 return false;
             }
-            Some(_) => {}
+            Some(_) => normalize_baseline_sps(&mut sample),
         }
         held.push_back(sample);
         flush(sink, held, restart.as_ref())
@@ -743,5 +774,140 @@ mod tests {
         assert_eq!(ins[0].opcode, "camera");
         assert_eq!(ins[0].args, ["start", "640", "480", "30", "mjpeg"]);
         let _ = decode::<DeviceMessage>(&[]); // ensure decode import stays exercised
+    }
+
+    #[test]
+    fn normalizes_plain_baseline_h264_sps() {
+        let mut four_byte = vec![0x00, 0x00, 0x00, 0x01, 0x27, 0x42, 0x00, 0x1f, 0xe9];
+        normalize_baseline_sps(&mut four_byte);
+        assert_eq!(
+            four_byte,
+            vec![0x00, 0x00, 0x00, 0x01, 0x27, 0x42, 0x40, 0x1f, 0xe9]
+        );
+
+        let mut three_byte = vec![0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1f, 0xab];
+        normalize_baseline_sps(&mut three_byte);
+        assert_eq!(
+            three_byte,
+            vec![0x00, 0x00, 0x01, 0x67, 0x42, 0x40, 0x1f, 0xab]
+        );
+
+        let mut multi_nal = vec![
+            0x00, 0x00, 0x00, 0x01, 0x09, 0xf0, 0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1f,
+            0x88, 0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x3c, 0x80, 0x00, 0x00, 0x01, 0x65, 0x88,
+        ];
+        normalize_baseline_sps(&mut multi_nal);
+        assert_eq!(multi_nal[12], 0x40);
+        assert_eq!(multi_nal[5], 0xf0);
+        assert_eq!(multi_nal[20], 0xce);
+        assert_eq!(multi_nal[27], 0x88);
+
+        let mut main_profile = vec![0x00, 0x00, 0x00, 0x01, 0x27, 0x4d, 0x00, 0x1f];
+        normalize_baseline_sps(&mut main_profile);
+        assert_eq!(
+            main_profile,
+            vec![0x00, 0x00, 0x00, 0x01, 0x27, 0x4d, 0x00, 0x1f]
+        );
+
+        let mut constrained = vec![0x00, 0x00, 0x00, 0x01, 0x27, 0x42, 0xe0, 0x1f];
+        normalize_baseline_sps(&mut constrained);
+        assert_eq!(
+            constrained,
+            vec![0x00, 0x00, 0x00, 0x01, 0x27, 0x42, 0xe0, 0x1f]
+        );
+
+        let mut empty = Vec::new();
+        normalize_baseline_sps(&mut empty);
+        assert!(empty.is_empty());
+
+        let mut truncated = vec![0x00, 0x00, 0x01, 0x27, 0x42, 0x00];
+        normalize_baseline_sps(&mut truncated);
+        assert_eq!(truncated, vec![0x00, 0x00, 0x01, 0x27, 0x42, 0x00]);
+    }
+
+    #[test]
+    fn h264_stream_normalizes_plain_baseline_sps_before_uplink() {
+        let (uplink_tx, mut uplink_rx) = mpsc::channel(16);
+        let mut controller = CameraController::new(uplink_tx);
+        let tx = controller.notice_tx.clone();
+        let desc = DeviceDescriptor::new("Cam".into(), "RDCamera_Device_1".into()).unwrap();
+        let device = controller.session.select_device(desc).unwrap();
+
+        let mut enum_client = controller.enumeration_client();
+        enum_client.start(1).unwrap();
+        enum_client
+            .process(
+                1,
+                &encode_vec(&EnumerationPdu::SelectVersionResponse(ProtocolVersion::V1)).unwrap(),
+            )
+            .unwrap();
+        enum_client.add_device(device.clone()).unwrap();
+
+        let sink = controller.sink.clone();
+        let mut listener = device.listener(
+            move || Some(RemoteCamera::new(true, sink.clone(), tx.clone())),
+            Arc::clone(&controller.uplink),
+        );
+        let mut dev = ironrdp_dvc::DvcChannelListener::create(&mut listener, 2).unwrap();
+        dev.start(2).unwrap();
+        dev.process(
+            2,
+            &encode_vec(&DeviceMessage::new(
+                ProtocolVersion::V1,
+                DevicePdu::ActivateDeviceRequest,
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        dev.process(
+            2,
+            &encode_vec(&DeviceMessage::new(
+                ProtocolVersion::V1,
+                DevicePdu::StartStreamsRequest(vec![StartStreamInfo {
+                    stream_index: 0,
+                    media_type: media_type(MediaFormat::H264, 1280, 720, 30),
+                }]),
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        dev.process(
+            2,
+            &encode_vec(&DeviceMessage::new(
+                ProtocolVersion::V1,
+                DevicePdu::SampleRequest(0),
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let h264_au = [
+            0x00, 0x00, 0x00, 0x01, 0x27, 0x42, 0x00, 0x1f, 0xe9, 0x00, 0x00, 0x00, 0x01, 0x65,
+            0x88,
+        ];
+        let mut framed = Vec::new();
+        assert!(camera::write_frame(&h264_au, &mut framed));
+        controller.on_event(CameraInputEvent::Open {
+            stream: 7,
+            codec: CameraCodec::H264,
+        });
+        controller.on_event(CameraInputEvent::Data {
+            stream: 7,
+            data: framed,
+        });
+
+        let messages = uplink_rx.try_recv().expect("expected H.264 uplink sample");
+        let encoded: Vec<u8> = messages
+            .iter()
+            .flat_map(|msg| msg.encode_unframed_pdu().unwrap())
+            .collect();
+        assert!(
+            encoded.windows(4).any(|w| w == [0x27, 0x42, 0x40, 0x1f]),
+            "expected Constrained Baseline SPS in uplink payload"
+        );
+        assert!(
+            !encoded.windows(4).any(|w| w == [0x27, 0x42, 0x00, 0x1f]),
+            "plain Baseline SPS should not be sent unmodified"
+        );
     }
 }
