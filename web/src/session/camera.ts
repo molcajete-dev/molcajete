@@ -35,7 +35,40 @@ export function classifyCameraError(err: unknown, t: TranslateFn = translate): s
   return t('session.devices.cameraError');
 }
 
-const H264_CODECS = ['avc1.42001f', 'avc1.42E01F', 'avc1.4D001F'];
+export const H264_CODECS = ['avc1.4D001F', 'avc1.42E01F', 'avc1.42001f'] as const;
+
+/**
+ * Sets `constraint_set1_flag` on plain Baseline SPS NALs (`profile_idc` 66)
+ * so Windows RDPECAM accepts encoders (such as VideoToolbox on macOS) that
+ * emit `42 00 <level>` even when Constrained Baseline or Main was requested.
+ */
+export function normalizeH264Sps(frame: Uint8Array): Uint8Array {
+  let i = 0;
+  while (i + 3 < frame.length) {
+    let start = -1;
+    if (frame[i] === 0 && frame[i + 1] === 0) {
+      if (frame[i + 2] === 1) {
+        start = i + 3;
+      } else if (frame[i + 2] === 0 && frame[i + 3] === 1) {
+        start = i + 4;
+      }
+    }
+    if (start === -1) {
+      i += 1;
+      continue;
+    }
+    if (
+      start + 3 < frame.length &&
+      (frame[start] & 0x9f) === 7 &&
+      frame[start + 1] === 0x42 &&
+      frame[start + 3] !== 0
+    ) {
+      frame[start + 2] |= 0x40;
+    }
+    i = start + 1;
+  }
+  return frame;
+}
 
 async function findSupportedH264Codec(width = 640, height = 480, framerate = 30): Promise<string | null> {
   if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') {
@@ -191,7 +224,7 @@ export class CameraCapture {
             if (epoch !== this.#encodingEpoch) return;
             const buf = new Uint8Array(chunk.byteLength);
             chunk.copyTo(buf);
-            onFrame(buf);
+            onFrame(normalizeH264Sps(buf));
           },
           error: () => {
             if (epoch === this.#encodingEpoch) this.stopEncoding();
