@@ -209,6 +209,8 @@ describe('Korean helper translations', () => {
       link: null,
       videoMode: null,
       isAudioBlocked: false,
+      audioInput: {available: false, capturing: false, rate: null, channels: null},
+      camera: {available: false, streaming: null},
       modifiers: {ctrl: 'off', alt: 'off', shift: 'off', meta: 'off'},
     };
     const next = reduce(

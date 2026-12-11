@@ -12,6 +12,8 @@ const connected: SessionState = {
   link: null,
   videoMode: null,
   isAudioBlocked: false,
+  audioInput: {available: false, capturing: false, rate: null, channels: null},
+  camera: {available: false, streaming: null},
   modifiers: {ctrl: 'off', alt: 'off', shift: 'off', meta: 'off'},
 };
 
@@ -138,5 +140,37 @@ describe('session events', () => {
       title: 'Opened in another window',
       detail: 'The session was opened in another window',
     });
+  });
+
+  test('tracks audio-input and camera availability and streaming state until reconnect', () => {
+    let state = reduce(connected, {
+      type: 'audio-input',
+      detail: {state: 'ready', rate: null, channels: null},
+    });
+    expect(state.audioInput).toEqual({available: true, capturing: false, rate: null, channels: null});
+    state = reduce(state, {type: 'audio-input', detail: {state: 'open', rate: 48000, channels: 1}});
+    expect(state.audioInput).toEqual({available: true, capturing: true, rate: 48000, channels: 1});
+    state = reduce(state, {type: 'audio-input', detail: {state: 'closed', rate: null, channels: null}});
+    expect(state.audioInput.capturing).toBe(false);
+
+    state = reduce(state, {
+      type: 'camera',
+      detail: {state: 'ready', width: null, height: null, fps: null, format: null},
+    });
+    expect(state.camera).toEqual({available: true, streaming: null});
+    state = reduce(state, {
+      type: 'camera',
+      detail: {state: 'start', width: 640, height: 480, fps: 30, format: 'h264'},
+    });
+    expect(state.camera.streaming).toEqual({width: 640, height: 480, fps: 30, format: 'h264'});
+    state = reduce(state, {
+      type: 'camera',
+      detail: {state: 'stop', width: null, height: null, fps: null, format: null},
+    });
+    expect(state.camera).toEqual({available: true, streaming: null});
+
+    const reset = reduce(state, {type: 'state', detail: 'connecting'});
+    expect(reset.audioInput.available).toBe(false);
+    expect(reset.camera.available).toBe(false);
   });
 });

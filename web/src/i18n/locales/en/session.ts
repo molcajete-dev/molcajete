@@ -29,6 +29,8 @@ export const enSession = {
   'session.ironrdp.menuDescription':
     "This session runs IronRDP in the browser. Recording, sharing, the file panel and the performance stats come with molcajete's client.",
   'session.ironrdp.reconnectWithMolcajete': 'Reconnect with molcajete',
+  'session.ironrdp.cameraRequestedToast':
+    'A remote app requested camera access. Open the session menu to turn on your camera.',
 
   'session.ticket.cannotOpenTitle': 'This link cannot be opened',
 
@@ -151,6 +153,8 @@ export const enSession = {
   'session.badges.audioHint': 'Click or press a key to turn on sound',
   'session.badges.readOnly': 'Read-only',
   'session.badges.recording': 'Recording',
+  'session.badges.microphone': 'Mic on',
+  'session.badges.camera': 'Camera on',
 
   'session.guide.touchTitle': 'The terminal by touch',
   'session.guide.touchSubtitle': 'Typing, scrolling, copying and the session menu.',
@@ -266,4 +270,22 @@ export const enSession = {
   'session.plugin.startFailedTitle': 'The plugin session could not start',
   'session.plugin.menuDescription':
     'This session runs inside an external protocol plugin. Recording and session sharing are managed by the plugin when supported.',
+
+  'session.devices.heading': 'Devices',
+  'session.devices.microphone': 'Microphone',
+  'session.devices.microphoneDescription': 'Send your browser microphone to the remote session.',
+  'session.devices.microphoneWaiting': 'Ready; waiting for a remote app to record.',
+  'session.devices.microphoneActive': 'Sending microphone audio to the remote session.',
+  'session.devices.microphoneDevice': 'Microphone device',
+  'session.devices.micDenied': 'Microphone access was blocked in your browser.',
+  'session.devices.micNotFound': 'No microphone was found.',
+  'session.devices.micError': 'Could not start microphone capture.',
+  'session.devices.camera': 'Camera',
+  'session.devices.cameraDescription': 'Share your browser camera with the remote session.',
+  'session.devices.cameraWaiting': 'Ready; waiting for a remote app to open the camera.',
+  'session.devices.cameraActive': 'Sending camera video to the remote session.',
+  'session.devices.cameraDevice': 'Camera device',
+  'session.devices.cameraDenied': 'Camera access was blocked in your browser.',
+  'session.devices.cameraNotFound': 'No camera was found.',
+  'session.devices.cameraError': 'Could not start camera capture.',
 } as const;

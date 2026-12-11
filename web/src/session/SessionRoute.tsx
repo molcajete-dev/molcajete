@@ -36,6 +36,7 @@ export default function SessionRoute({connectionId}: {connectionId: string}) {
       connectionId={connectionId}
       connectionName={connection.name}
       display={connection.display}
+      enableCamera={!connection.restrictions.readOnly && (connection.media?.camera ?? false)}
       onLeave={leave}
       onSwitchClient={switchTo('molcajete')}
     />

@@ -58,6 +58,7 @@ export const enConnections = {
   'connections.form.security': 'Security',
   'connections.form.display': 'Display',
   'connections.form.visualEffects': 'Visual effects',
+  'connections.form.devices': 'Devices',
   'connections.form.clipboardAndInput': 'Clipboard and input',
   'connections.form.desktopKeyBarLabel': 'Show key bar by default',
   'connections.form.desktopKeyBarDescription':
@@ -240,6 +241,12 @@ export const enConnections = {
     'The remote desktop takes the size of the browser window and follows it.',
   'connections.protocols.rdp.dpi': 'Display scale',
   'connections.protocols.rdp.dpiDesc': 'Size of text and apps on the remote desktop.',
+  'connections.protocols.rdp.enableAudioInput': 'Redirect microphone',
+  'connections.protocols.rdp.enableAudioInputDesc':
+    'Lets users send their browser microphone into the remote Windows session (molcajeted).',
+  'connections.protocols.rdp.enableCamera': 'Redirect camera',
+  'connections.protocols.rdp.enableCameraDesc':
+    'Lets users share their browser webcam with apps in the remote Windows session.',
   'connections.protocols.ssh.privateKey': 'Private key',
   'connections.protocols.ssh.passphrase': 'Key passphrase',
   'connections.protocols.ssh.fontSize': 'Font size',

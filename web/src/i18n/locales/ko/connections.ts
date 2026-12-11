@@ -61,6 +61,7 @@ export const koConnections = {
   'connections.form.security': '보안',
   'connections.form.display': '화면',
   'connections.form.visualEffects': '시각 효과',
+  'connections.form.devices': '장치',
   'connections.form.clipboardAndInput': '클립보드 및 입력',
   'connections.form.desktopKeyBarLabel': '기본으로 키 바 표시',
   'connections.form.desktopKeyBarDescription':
@@ -239,6 +240,11 @@ export const koConnections = {
     '원격 데스크톱이 브라우저 창 크기를 따라 자동으로 조정됩니다.',
   'connections.protocols.rdp.dpi': '화면 배율',
   'connections.protocols.rdp.dpiDesc': '원격 데스크톱의 텍스트와 앱 크기입니다.',
+  'connections.protocols.rdp.enableAudioInput': '마이크 전송',
+  'connections.protocols.rdp.enableAudioInputDesc':
+    '브라우저 마이크 입력을 원격 Windows 세션으로 전달합니다 (molcajeted).',
+  'connections.protocols.rdp.enableCamera': '카메라 전송',
+  'connections.protocols.rdp.enableCameraDesc': '브라우저 웹캠 영상을 원격 Windows 세션의 앱과 공유합니다.',
   'connections.protocols.ssh.privateKey': '개인 키',
   'connections.protocols.ssh.passphrase': '키 암호',
   'connections.protocols.ssh.fontSize': '글꼴 크기',
