@@ -5,10 +5,27 @@ import {
   coverCropRect,
   detectH264EncodeSupport,
   normalizeH264Sps,
+  requestVideoStream,
 } from './camera';
 import {enSession} from '../i18n/locales/en/session';
 
 const t = (key: string) => (enSession as Record<string, string>)[key] ?? key;
+
+function withMockMediaDevices(
+  getUserMedia: (constraints: MediaStreamConstraints) => Promise<MediaStream>,
+  fn: () => Promise<void>,
+): Promise<void> {
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', {
+    value: {mediaDevices: {getUserMedia}},
+    configurable: true,
+    writable: true,
+  });
+  return fn().finally(() => {
+    if (prevNavigator) Object.defineProperty(globalThis, 'navigator', prevNavigator);
+    else Reflect.deleteProperty(globalThis, 'navigator');
+  });
+}
 
 describe('camera capture helpers', () => {
   test('computes center crop for wider and taller source aspect ratios', () => {
@@ -112,5 +129,42 @@ describe('camera capture helpers', () => {
       if (prevFrame) Object.defineProperty(globalThis, 'VideoFrame', prevFrame);
       else Reflect.deleteProperty(globalThis, 'VideoFrame');
     }
+  });
+
+  test('requestVideoStream falls back to default device on OverconstrainedError for deviceId', async () => {
+    const calls: MediaStreamConstraints[] = [];
+    const fallbackStream = {id: 'default-cam'} as MediaStream;
+
+    await withMockMediaDevices(
+      async constraints => {
+        calls.push(constraints);
+        const video = constraints.video as MediaTrackConstraints;
+        if (video.deviceId) {
+          throw Object.assign(new DOMException('stale', 'OverconstrainedError'), {constraint: 'deviceId'});
+        }
+        return fallbackStream;
+      },
+      async () => {
+        const result = await requestVideoStream('stale-cam');
+        expect(result).toEqual({stream: fallbackStream, fellBack: true});
+        expect(calls).toHaveLength(2);
+        expect((calls[0].video as MediaTrackConstraints).deviceId).toEqual({exact: 'stale-cam'});
+        expect((calls[1].video as MediaTrackConstraints).deviceId).toBeUndefined();
+      },
+    );
+  });
+
+  test('requestVideoStream does not retry on NotAllowedError', async () => {
+    let calls = 0;
+    await withMockMediaDevices(
+      async () => {
+        calls += 1;
+        throw new DOMException('denied', 'NotAllowedError');
+      },
+      async () => {
+        await expect(requestVideoStream('cam-1')).rejects.toThrow('denied');
+        expect(calls).toBe(1);
+      },
+    );
   });
 });

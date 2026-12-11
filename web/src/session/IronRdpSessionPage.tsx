@@ -26,9 +26,10 @@ import {
   classifyCameraError,
   detectH264EncodeSupport,
   isCameraSupported,
+  listVideoInputDevices,
   type CameraFormat,
 } from './camera';
-import type {MediaDeviceOption} from './microphone';
+import {isStaleDeviceError, reconcileSelectedDeviceId, type MediaDeviceOption} from './microphone';
 import {useMenuShortcut} from './useMenuShortcut';
 import type {ConnectionStatus} from './useSessionEvents';
 import {useSessionSurface} from './useSessionSurface';
@@ -205,6 +206,7 @@ export default function IronRdpSessionPage({
         camRef.current?.close();
         camRef.current = null;
         setCamEnabled(false);
+        if (deviceId && isStaleDeviceError(err)) setCamDeviceId('');
         setCamError(classifyCameraError(err));
       } finally {
         setCamBusy(false);
@@ -328,6 +330,28 @@ export default function IronRdpSessionPage({
   useMenuShortcut(toggleMenu);
 
   const isConnected = status.kind === 'connected';
+
+  useEffect(() => {
+    if (!isConnected || !enableCamera) return;
+    const mediaDevices = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+    if (!mediaDevices?.addEventListener) return;
+    let cancelled = false;
+    const syncDevices = () => {
+      void listVideoInputDevices()
+        .then(devices => {
+          if (cancelled) return;
+          setCamDevices(devices);
+          setCamDeviceId(prev => reconcileSelectedDeviceId(prev, devices));
+        })
+        .catch(() => {});
+    };
+    mediaDevices.addEventListener('devicechange', syncDevices);
+    return () => {
+      cancelled = true;
+      mediaDevices.removeEventListener('devicechange', syncDevices);
+    };
+  }, [isConnected, enableCamera]);
+
   const keyboardCapture = useKeyboardCapture(isConnected);
   useBeforeUnload(isConnected);
   const onKeyboardCaptureChange = (capture: boolean) =>

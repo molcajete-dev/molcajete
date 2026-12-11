@@ -25,6 +25,43 @@ export function classifyMicrophoneError(err: unknown, t: TranslateFn = translate
   return t('session.devices.micError');
 }
 
+export function isStaleDeviceError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const {name, constraint} = err as {name?: unknown; constraint?: unknown};
+  if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') {
+    return !constraint || constraint === 'deviceId';
+  }
+  return name === 'NotFoundError' || name === 'DevicesNotFoundError';
+}
+
+export function reconcileSelectedDeviceId(deviceId: string, devices: readonly MediaDeviceOption[]): string {
+  return deviceId && devices.some(d => d.deviceId === deviceId) ? deviceId : '';
+}
+
+export async function requestAudioStream(
+  deviceId?: string,
+): Promise<{stream: MediaStream; fellBack: boolean}> {
+  const base: MediaTrackConstraints = {
+    channelCount: 1,
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+  };
+  if (!deviceId) {
+    return {stream: await navigator.mediaDevices.getUserMedia({audio: base}), fellBack: false};
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {...base, deviceId: {exact: deviceId}},
+    });
+    return {stream, fellBack: false};
+  } catch (err) {
+    if (!isStaleDeviceError(err)) throw err;
+    const stream = await navigator.mediaDevices.getUserMedia({audio: base});
+    return {stream, fellBack: true};
+  }
+}
+
 export async function listAudioInputDevices(): Promise<MediaDeviceOption[]> {
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) {
     return [];
@@ -62,15 +99,7 @@ export class MicrophoneCapture {
   async start(options: MicrophoneStartOptions): Promise<MicrophoneStarted> {
     this.stop();
 
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-        ...(options.deviceId ? {deviceId: {exact: options.deviceId}} : {}),
-      },
-    });
+    const {stream, fellBack} = await requestAudioStream(options.deviceId);
 
     try {
       const targetRate = options.sampleRate ?? 48000;
@@ -107,7 +136,8 @@ export class MicrophoneCapture {
         this.#node = node;
 
         const devices = await listAudioInputDevices().catch(() => []);
-        const selectedDeviceId = track?.getSettings().deviceId ?? options.deviceId ?? '';
+        const rawDeviceId = track?.getSettings().deviceId || (fellBack ? '' : (options.deviceId ?? ''));
+        const selectedDeviceId = reconcileSelectedDeviceId(rawDeviceId, devices);
         return {
           sampleRate: ctx.sampleRate,
           channels: 1,

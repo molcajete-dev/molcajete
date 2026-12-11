@@ -1,5 +1,5 @@
 import {translate, type TranslateFn} from '../i18n';
-import type {MediaDeviceOption} from './microphone';
+import {isStaleDeviceError, reconcileSelectedDeviceId, type MediaDeviceOption} from './microphone';
 
 export type CameraFormat = 'h264' | 'mjpeg';
 
@@ -99,6 +99,28 @@ export async function detectH264EncodeSupport(): Promise<boolean> {
   return (await findSupportedH264Codec()) !== null;
 }
 
+export async function requestVideoStream(
+  deviceId?: string,
+): Promise<{stream: MediaStream; fellBack: boolean}> {
+  const base: MediaTrackConstraints = {
+    width: {ideal: 1280},
+    height: {ideal: 720},
+  };
+  if (!deviceId) {
+    return {stream: await navigator.mediaDevices.getUserMedia({video: base}), fellBack: false};
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: {...base, deviceId: {exact: deviceId}},
+    });
+    return {stream, fellBack: false};
+  } catch (err) {
+    if (!isStaleDeviceError(err)) throw err;
+    const stream = await navigator.mediaDevices.getUserMedia({video: base});
+    return {stream, fellBack: true};
+  }
+}
+
 export async function listVideoInputDevices(): Promise<MediaDeviceOption[]> {
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) {
     return [];
@@ -143,13 +165,7 @@ export class CameraCapture {
   async open(deviceId?: string, onEnded?: () => void): Promise<CameraOpened> {
     this.close();
 
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        width: {ideal: 1280},
-        height: {ideal: 720},
-        ...(deviceId ? {deviceId: {exact: deviceId}} : {}),
-      },
-    });
+    const {stream, fellBack} = await requestVideoStream(deviceId);
 
     try {
       const video = document.createElement('video');
@@ -174,7 +190,8 @@ export class CameraCapture {
       this.#video = video;
 
       const devices = await listVideoInputDevices().catch(() => []);
-      const selectedDeviceId = track?.getSettings().deviceId ?? deviceId ?? '';
+      const rawDeviceId = track?.getSettings().deviceId || (fellBack ? '' : (deviceId ?? ''));
+      const selectedDeviceId = reconcileSelectedDeviceId(rawDeviceId, devices);
       return {
         label: track?.label || 'Browser camera',
         devices,
