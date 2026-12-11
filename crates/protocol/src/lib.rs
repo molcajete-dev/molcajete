@@ -13,6 +13,7 @@
 
 pub mod apply_time;
 pub mod binary;
+pub mod camera;
 pub mod egfx_stream;
 mod instruction;
 mod parser;

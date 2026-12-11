@@ -24,8 +24,9 @@ use ironrdp_pdu::rdp::headers::ShareDataPdu;
 use ironrdp_pdu::rdp::suppress_output::SuppressOutputPdu;
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
-use ironrdp_svc::{ChannelFlags, SvcProcessorMessages};
+use ironrdp_svc::{ChannelFlags, SvcMessage, SvcProcessorMessages};
 use ironrdp_tokio::{FramedWrite as _, TokioFramed, single_sequence_step_read, split_tokio_framed};
+use molcajete_protocol::camera::ARGV_NAME as CAMERA_ARGV;
 use molcajete_protocol::video::MIMETYPE_EGFX_H264;
 use molcajete_protocol::{InstructionBuilder, Status};
 use tokio::io::{ReadHalf, WriteHalf};
@@ -34,6 +35,8 @@ use tokio::time::sleep_until;
 use tracing::{debug, info, warn};
 
 use super::audio::AudioOutput;
+use super::audio_input::AudioInputController;
+use super::camera::CameraController;
 use super::clipboard::{self, GuacClipboard};
 use super::connect::{RdpFramed, RdpStream};
 use super::display_control::{self, DisplayControlStatus};
@@ -116,6 +119,10 @@ pub struct Session<'a> {
     scale: u32,
     display_control: DisplayControlStatus,
     audio: Option<AudioOutput>,
+    audio_input: Option<AudioInputController>,
+    camera: Option<CameraController>,
+    dvc_uplink: mpsc::Receiver<Vec<SvcMessage>>,
+    audio_input_interval: Option<tokio::time::Interval>,
     /// The drive's files for the client (`enable-drive`).
     files: Option<Transfers>,
     /// Whether the drive's backend has completions to collect.
@@ -238,6 +245,9 @@ impl<'a> Session<'a> {
         result: ConnectionResult,
         framed: RdpFramed,
         audio: Option<AudioOutput>,
+        audio_input: Option<AudioInputController>,
+        camera: Option<CameraController>,
+        dvc_uplink: mpsc::Receiver<Vec<SvcMessage>>,
         files: Option<Transfers>,
         passthrough_enabled: Arc<AtomicBool>,
     ) -> Self {
@@ -295,6 +305,10 @@ impl<'a> Session<'a> {
             scale: settings.desktop_scale_factor(),
             display_control: DisplayControlStatus::new(dynamic_channels, Instant::now()),
             audio,
+            audio_input,
+            camera,
+            dvc_uplink,
+            audio_input_interval: None,
             poll_drive: DriveBackend::DEFERS_COMPLETIONS && files.is_some(),
             files,
             decode_time: DecodeTime::new("rdp"),
@@ -355,6 +369,12 @@ impl<'a> Session<'a> {
         );
         self.set_cursor(&Cursor::arrow(self.scale));
         self.update_display_control();
+        if self.audio_input.is_some() {
+            AudioInputController::write_ready(self.writer.buffer());
+        }
+        if self.camera.is_some() {
+            CameraController::write_ready(self.writer.buffer());
+        }
         self.writer.flush().await?;
         if let Some(text) = early.clipboard {
             self.client_clipboard(text).await?;
@@ -459,6 +479,17 @@ impl<'a> Session<'a> {
                 }
                 _ = drive_poll.tick(), if self.poll_drive => {
                     self.pump_drive().await?;
+                    Flow::Continue
+                }
+                Some(messages) = self.dvc_uplink.recv() => {
+                    let frame = self.stage.encode_dvc_messages(messages)?;
+                    self.write_rdp(&frame, WriteCause::Other).await?;
+                    Flow::Continue
+                }
+                _ = tick_interval(&mut self.audio_input_interval), if self.audio_input_interval.is_some() => {
+                    if let Some(audio_input) = &mut self.audio_input {
+                        audio_input.tick();
+                    }
                     Flow::Continue
                 }
                 _ = keepalive.tick() => {
@@ -603,6 +634,7 @@ impl<'a> Session<'a> {
             self.request_redraw().await?;
         }
         self.pump_clipboard().await?;
+        self.pump_media().await?;
         // Sound goes out with this iteration's flush, regardless of frames.
         if let Some(audio) = &mut self.audio {
             audio.pump(self.writer.buffer());
@@ -1177,7 +1209,16 @@ impl<'a> Session<'a> {
                 self.send_input(events).await?;
             }
             ClientEvent::Size { width, height } => self.request_resize(width, height),
-            ClientEvent::Argv { name, value } => self.client_parameter(&name, &value),
+            ClientEvent::Argv { name, value } => {
+                if name == CAMERA_ARGV {
+                    if let Some(camera) = &mut self.camera {
+                        camera.handle_argv(&value);
+                    }
+                    self.pump_media().await?;
+                } else {
+                    self.client_parameter(&name, &value);
+                }
+            }
             ClientEvent::Clipboard(text) if self.settings.accepts_paste() => {
                 self.client_clipboard(text).await?;
             }
@@ -1197,6 +1238,17 @@ impl<'a> Session<'a> {
                 if let Some(files) = &mut self.files {
                     files.event(event, self.writer.buffer());
                 }
+            }
+            ClientEvent::AudioInput(event) => {
+                if let Some(audio_input) = &mut self.audio_input {
+                    audio_input.on_event(event);
+                }
+            }
+            ClientEvent::CameraInput(event) => {
+                if let Some(camera) = &mut self.camera {
+                    camera.on_event(event);
+                }
+                self.pump_media().await?;
             }
             ClientEvent::Ack { stream, status } => {
                 let audio = self.audio.as_mut().is_some_and(|a| a.ack(stream, status));
@@ -1262,6 +1314,13 @@ impl<'a> Session<'a> {
         if let Some(audio) = &mut self.audio {
             audio.detach();
         }
+        if let Some(audio_input) = &mut self.audio_input {
+            audio_input.detach();
+        }
+        if let Some(camera) = &mut self.camera {
+            camera.detach();
+        }
+        self.pump_media().await?;
         if let Some(files) = &mut self.files {
             files.detach();
         }
@@ -1329,6 +1388,12 @@ impl<'a> Session<'a> {
         }
         if let Some(audio) = &mut self.audio {
             audio.attach(&info.audio);
+        }
+        if let Some(audio_input) = &self.audio_input {
+            audio_input.write_state(out);
+        }
+        if let Some(camera) = &self.camera {
+            camera.write_state(out);
         }
         if let Some(files) = &mut self.files {
             files.attach(out);
@@ -1404,6 +1469,30 @@ impl<'a> Session<'a> {
             && !self.settings.disable_copy
         {
             session::send_clipboard(self.writer.buffer(), &text);
+        }
+        Ok(())
+    }
+
+    /// Pumps audio-input and camera DVC notices/hotplugs to the client and server.
+    async fn pump_media(&mut self) -> anyhow::Result<()> {
+        if let Some(audio_input) = &mut self.audio_input
+            && let Some(next_cadence) = audio_input.pump_notices(self.writer.buffer())
+        {
+            self.audio_input_interval = next_cadence.map(|period| {
+                let mut interval = tokio::time::interval(period);
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                interval
+            });
+        }
+        if let Some(camera) = &mut self.camera {
+            let messages = camera.sync_enumeration(&mut self.stage)?;
+            for batch in messages {
+                let frame = self.stage.encode_dvc_messages(batch)?;
+                self.write_rdp(&frame, WriteCause::Other).await?;
+            }
+        }
+        if let Some(camera) = &mut self.camera {
+            camera.pump_notices(self.writer.buffer());
         }
         Ok(())
     }
@@ -1578,6 +1667,15 @@ fn millis(duration: Duration) -> f64 {
 async fn next_decoded(pipeline: &mut Option<mpsc::UnboundedReceiver<Decoded>>) -> Option<Decoded> {
     match pipeline {
         Some(pipeline) => pipeline.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn tick_interval(interval: &mut Option<tokio::time::Interval>) {
+    match interval {
+        Some(interval) => {
+            interval.tick().await;
+        }
         None => std::future::pending().await,
     }
 }

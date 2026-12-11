@@ -64,6 +64,9 @@ x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 
 # RDP audio
 ironrdp-rdpsnd = "0.11"
+ironrdp-rdpeai = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "048fc7a315886429d17776c43f78a0e23ea04a16" }
+# RDP camera
+ironrdp-rdpecam = { git = "https://github.com/molcajete-dev/IronRDP.git", rev = "048fc7a315886429d17776c43f78a0e23ea04a16" }
 # RDP drive redirection: a directory on this host served to the server
 ironrdp-rdpdr-native = "0.9"
 

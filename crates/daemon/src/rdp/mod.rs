@@ -11,8 +11,10 @@
 
 mod active;
 mod audio;
+mod audio_input;
 #[cfg(test)]
 mod bench;
+mod camera;
 mod clipboard;
 mod connect;
 mod display_control;
@@ -36,6 +38,8 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use self::active::{EarlyInput, Session};
+use self::audio_input::AudioInputListener;
+use self::camera::CameraController;
 use self::connect::ConnectError;
 use self::drive::DriveBackend;
 use self::settings::Settings;
@@ -184,6 +188,22 @@ async fn connect_and_run(
         }
         None => (None, None),
     };
+    let (dvc_tx, dvc_rx) = mpsc::channel(128);
+    let (audio_input_listener, audio_input) = if settings.audio_input {
+        client.decoder.accept_audio_input();
+        let (listener, controller) = AudioInputListener::pair(dvc_tx.clone());
+        (Some(listener), Some(controller))
+    } else {
+        (None, None)
+    };
+    let (camera_enum, camera) = if settings.camera {
+        client.decoder.accept_camera();
+        let controller = CameraController::new(dvc_tx);
+        let enum_client = controller.enumeration_client();
+        (Some(enum_client), Some(controller))
+    } else {
+        (None, None)
+    };
     let passthrough_eligible = settings.gfx
         && !settings.force_lossless
         && session::video_allows_h264()
@@ -195,6 +215,8 @@ async fn connect_and_run(
             settings,
             jump,
             sound.as_ref(),
+            audio_input_listener,
+            camera_enum,
             drive_channel,
             Arc::clone(&passthrough),
         ))
@@ -231,6 +253,9 @@ async fn connect_and_run(
         result,
         framed,
         audio,
+        audio_input,
+        camera,
+        dvc_rx,
         files,
         passthrough,
     );
