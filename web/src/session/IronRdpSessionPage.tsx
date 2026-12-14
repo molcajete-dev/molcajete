@@ -37,6 +37,7 @@ import {useSessionSurface} from './useSessionSurface';
 import {describeIronRdpError, ironRdpTunnelUrl, remoteDesktop} from './ironrdp';
 import {effectiveDisplay, readDisplayChoices, type ConnectionDisplay} from './displaySettings';
 import {blockPageScroll, installIronRdpTouch, type IronRdpTouchHandle} from './ironrdpTouch';
+import {useKeyboardOpen} from './useVisibleFrame';
 import {toggleKeyboardCapture, useBeforeUnload, useKeyboardCapture} from './useKeyboardCapture';
 import {useTouchMode} from './touchMode';
 
@@ -134,6 +135,7 @@ export default function IronRdpSessionPage({
   const [touchMode, setTouchMode] = useTouchMode();
   const touchModeRef = useRef(touchMode);
   const touchHandleRef = useRef<IronRdpTouchHandle | null>(null);
+  const lastDesktopRef = useRef<{width: number; height: number; scalePercent: number} | null>(null);
 
   useEffect(() => {
     touchModeRef.current = touchMode;
@@ -237,6 +239,7 @@ export default function IronRdpSessionPage({
     const run = async () => {
       const grant = await api.ironrdpGrant(connectionId);
       const desktop = currentDesktop(connectionId, display);
+      lastDesktopRef.current = desktop;
       let builder = ui
         .configBuilder()
         .withUsername(grant.username)
@@ -296,6 +299,7 @@ export default function IronRdpSessionPage({
       camRef.current = null;
       setCameraRequest(null);
       setCamEnabled(false);
+      lastDesktopRef.current = null;
       ui.shutdown();
     };
   }, [rdp, ui, connectionId, display, enableCamera, showToast]);
@@ -324,28 +328,49 @@ export default function IronRdpSessionPage({
     };
   }, [status.kind, camEnabled, cameraRequest, ui, rdp]);
 
-  // The remote desktop follows the window.
-  useEffect(() => {
-    if (!ui || status.kind !== 'connected') return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const onResize = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        const desktop = currentDesktop(connectionId, display);
-        ui.resize(desktop.width, desktop.height, desktop.scalePercent);
-      }, RESIZE_DELAY_MS);
-    };
-    window.addEventListener('resize', onResize);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener('resize', onResize);
-    };
-  }, [ui, status.kind, connectionId, display]);
-
   const toggleMenu = useCallback(() => setIsMenuOpen(open => !open), []);
   useMenuShortcut(toggleMenu);
 
   const isConnected = status.kind === 'connected';
+  const isCoarsePointer = useMediaQuery('(pointer: coarse)');
+  const keyboardOpen = useKeyboardOpen(isConnected && isCoarsePointer, isCoarsePointer, () => {
+    const active = document.activeElement;
+    return (
+      active instanceof HTMLTextAreaElement ||
+      active instanceof HTMLInputElement ||
+      (active instanceof HTMLElement && active.tagName === 'IRON-REMOTE-DESKTOP')
+    );
+  });
+
+  // The remote desktop follows the window, except while a mobile on-screen keyboard is open.
+  useEffect(() => {
+    if (!ui || !isConnected || keyboardOpen) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const applyResize = () => {
+      const desktop = currentDesktop(connectionId, display);
+      const last = lastDesktopRef.current;
+      if (
+        last &&
+        last.width === desktop.width &&
+        last.height === desktop.height &&
+        last.scalePercent === desktop.scalePercent
+      ) {
+        return;
+      }
+      lastDesktopRef.current = desktop;
+      ui.resize(desktop.width, desktop.height, desktop.scalePercent);
+    };
+    const scheduleResize = () => {
+      clearTimeout(timer);
+      timer = setTimeout(applyResize, RESIZE_DELAY_MS);
+    };
+    scheduleResize();
+    window.addEventListener('resize', scheduleResize);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('resize', scheduleResize);
+    };
+  }, [ui, isConnected, keyboardOpen, connectionId, display]);
 
   useEffect(() => {
     if (!isConnected || !enableCamera) return;

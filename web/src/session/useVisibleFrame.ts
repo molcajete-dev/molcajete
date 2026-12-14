@@ -1,7 +1,113 @@
-import {useSyncExternalStore} from 'react';
+import {useEffect, useRef, useState, useSyncExternalStore} from 'react';
+import {isKeyboardOpen} from './keyBar';
 
 /** The part of the window that an on-screen keyboard leaves in view, in CSS pixels. */
 export type VisibleFrame = {top: number; height: number};
+
+export type KeyboardBaseline = {width: number; height: number; open: boolean};
+
+export type ViewportSample = {
+  /** Visual viewport height (or layout height when visualViewport is unavailable). */
+  visibleHeight: number;
+  /** Layout viewport width (`window.innerWidth`). */
+  windowWidth: number;
+  /** Layout viewport height (`window.innerHeight`). */
+  windowHeight: number;
+  /** Whether this device uses a coarse (touch) pointer. */
+  isTouchDevice: boolean;
+  /** Whether a text input/textarea currently holds focus. */
+  isInputFocused: boolean;
+};
+
+function defaultInputFocused(): boolean {
+  const active = document.activeElement;
+  return (
+    active instanceof HTMLTextAreaElement ||
+    active instanceof HTMLInputElement ||
+    (active instanceof HTMLElement && active.isContentEditable)
+  );
+}
+
+/**
+ * Computes whether an on-screen keyboard is open across both `resizes-visual`
+ * browsers (iOS Safari, modern Android Chrome) and `resizes-content` browsers
+ * (Android WebViews / PWAs where `window.innerHeight` shrinks with the keyboard).
+ */
+export function nextKeyboardState(prev: KeyboardBaseline | null, sample: ViewportSample): KeyboardBaseline {
+  const visualShrink = isKeyboardOpen(sample.visibleHeight, sample.windowHeight);
+  if (prev === null || Math.abs(sample.windowWidth - prev.width) > 1) {
+    return {width: sample.windowWidth, height: sample.windowHeight, open: visualShrink};
+  }
+  let baselineHeight = Math.max(prev.height, sample.windowHeight);
+  const layoutShrank = sample.isTouchDevice && isKeyboardOpen(sample.windowHeight, baselineHeight);
+  if (visualShrink) {
+    return {width: sample.windowWidth, height: baselineHeight, open: true};
+  }
+  if (layoutShrank && (prev.open || sample.isInputFocused)) {
+    return {width: sample.windowWidth, height: baselineHeight, open: true};
+  }
+  if (layoutShrank && !prev.open && !sample.isInputFocused) {
+    // Vertical resize without input focus (e.g. split-screen): adopt the new height.
+    baselineHeight = sample.windowHeight;
+  }
+  return {width: sample.windowWidth, height: baselineHeight, open: false};
+}
+
+/**
+ * Tracks whether an on-screen keyboard is currently open on touch devices,
+ * handling both visual-viewport and layout-viewport shrinking browsers.
+ */
+export function useKeyboardOpen(
+  isEnabled: boolean,
+  isTouchDevice: boolean,
+  isInputFocused: () => boolean = defaultInputFocused,
+): boolean {
+  const baselineRef = useRef<KeyboardBaseline | null>(null);
+  const focusCheckRef = useRef(isInputFocused);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    focusCheckRef.current = isInputFocused;
+  }, [isInputFocused]);
+
+  useEffect(() => {
+    if (!isEnabled) {
+      baselineRef.current = null;
+      return;
+    }
+    const update = () => {
+      const vp = window.visualViewport;
+      const windowWidth = window.innerWidth;
+      const windowHeight = window.innerHeight;
+      const visibleHeight = vp && Math.abs(vp.scale - 1) <= 0.01 ? Math.floor(vp.height) : windowHeight;
+      const next = nextKeyboardState(baselineRef.current, {
+        visibleHeight,
+        windowWidth,
+        windowHeight,
+        isTouchDevice,
+        isInputFocused: focusCheckRef.current(),
+      });
+      baselineRef.current = next;
+      setOpen(next.open);
+    };
+    update();
+    const vp = window.visualViewport;
+    window.addEventListener('resize', update);
+    vp?.addEventListener('resize', update);
+    vp?.addEventListener('scroll', update);
+    document.addEventListener('focusin', update);
+    document.addEventListener('focusout', update);
+    return () => {
+      window.removeEventListener('resize', update);
+      vp?.removeEventListener('resize', update);
+      vp?.removeEventListener('scroll', update);
+      document.removeEventListener('focusin', update);
+      document.removeEventListener('focusout', update);
+    };
+  }, [isEnabled, isTouchDevice]);
+
+  return isEnabled && open;
+}
 
 function subscribe(notify: () => void) {
   const viewport = window.visualViewport;

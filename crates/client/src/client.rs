@@ -2627,6 +2627,9 @@ impl Inner {
         if !enabled {
             self.pending_resize = None;
         } else if !was_enabled && self.is_connected() {
+            if self.dom.is_some() {
+                self.viewport = self.container_size_now();
+            }
             self.queue_resize();
         }
     }
@@ -2662,7 +2665,11 @@ impl Inner {
         let w = (self.viewport.0 * self.dpr).round() as u32;
         let h = (self.viewport.1 * self.dpr).round() as u32;
         if w >= 64 && h >= 64 {
-            self.pending_resize = Some((w, h));
+            if (w, h) == self.display_size() {
+                self.pending_resize = None;
+            } else {
+                self.pending_resize = Some((w, h));
+            }
         }
     }
 

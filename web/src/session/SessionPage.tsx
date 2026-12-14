@@ -1,6 +1,6 @@
 // Full-screen remote session: the wasm client renders into the display;
 // connection states show over it, and Ctrl+Alt+Shift opens the session menu.
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {useToast} from '@astryxdesign/core/Toast';
 import {useMediaQuery} from '@astryxdesign/core/hooks';
 import * as stylex from '@stylexjs/stylex';
@@ -25,8 +25,8 @@ import CredentialsDialog from './CredentialsDialog';
 import SessionMenu, {type ScaleMode} from './SessionMenu';
 import SessionMenuButton from './SessionMenuButton';
 import SessionKeyBar from './SessionKeyBar';
-import {isKeyboardOpen, showsDesktopKeyBar, showsKeyBar} from './keyBar';
-import {useVisibleFrame} from './useVisibleFrame';
+import {showsDesktopKeyBar, showsKeyBar} from './keyBar';
+import {useKeyboardOpen, useVisibleFrame} from './useVisibleFrame';
 import {useSessionSurface} from './useSessionSurface';
 import SessionGuide from './SessionGuide';
 import {readPreference, writePreference} from './storage';
@@ -301,12 +301,6 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
   useEffect(() => {
     if (mode) client()?.set_remote_composition(composesRemotely);
   }, [mode, client, composesRemotely]);
-
-  // The window's size only goes to servers that follow it.
-  const followsWindow = hasRemoteDisplay(protocol) ? display.resize : true;
-  useEffect(() => {
-    if (mode) client()?.set_auto_resize(followsWindow);
-  }, [mode, client, followsWindow]);
 
   useEffect(() => {
     if (mode) client()?.set_terminal_shortcuts(terminal);
@@ -606,10 +600,26 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
       () => showToast({body: t('session.menu.captureKeyboardFailedToast'), type: 'error'}),
     );
   const hasKeyBar = wantsKeyBar && isConnected;
-  const visibleFrame = useVisibleFrame(
-    hasKeyBar || (isCoarsePointer && isConnected && !restrictions.readOnly),
-  );
-  const keyboardOpen = visibleFrame !== null && isKeyboardOpen(visibleFrame.height, window.innerHeight);
+  const tracksKeyboard = hasKeyBar || (isCoarsePointer && isConnected && !restrictions.readOnly);
+  const visibleFrame = useVisibleFrame(tracksKeyboard);
+  const keyboardOpen = useKeyboardOpen(tracksKeyboard, isCoarsePointer, () => {
+    const active = document.activeElement;
+    return (
+      active instanceof HTMLTextAreaElement ||
+      active instanceof HTMLInputElement ||
+      (active instanceof HTMLElement && displayRef.current?.contains(active) === true)
+    );
+  });
+
+  // Desktop sessions keep their remote resolution while the on-screen keyboard
+  // is open, scaling locally to fit instead of rearranging remote windows.
+  const pausesResizeForKeyboard = !terminal && keyboardOpen;
+  const followsWindow = hasRemoteDisplay(protocol)
+    ? display.resize && !pausesResizeForKeyboard
+    : !pausesResizeForKeyboard;
+  useLayoutEffect(() => {
+    if (mode) client()?.set_auto_resize(followsWindow);
+  }, [mode, client, followsWindow]);
   // The keyboard opens for the input sink when it takes focus within a tap,
   // and closes when it loses focus.
   const toggleKeyboard = () => {
