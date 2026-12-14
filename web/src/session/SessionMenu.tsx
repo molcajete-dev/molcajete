@@ -26,6 +26,7 @@ import RecordingSection from './RecordingSection';
 import SharingSection from './SharingSection';
 import {canShowRecording, hasShareTab, sessionMenuIndicators, type SessionMenuTab} from './menuState';
 import type {SharedSession} from './sharing';
+import type {TouchMode} from './touchMode';
 import type {Restrictions} from './useConnection';
 
 export type ScaleMode = 'fit' | 'native';
@@ -95,6 +96,9 @@ type Props = {
   microphone?: DeviceControl | null;
   /** Camera redirection controls; `null` when unavailable. */
   camera?: DeviceControl | null;
+  /** How touch screens control the remote mouse; `null` when no touch screen or unused. */
+  touchMode?: TouchMode | null;
+  onTouchModeChange?: (mode: TouchMode) => void;
 };
 
 type KeyboardCaptureSwitchProps = {value: boolean; onChange: (capture: boolean) => void};
@@ -125,6 +129,27 @@ export function FullScreenVideoSwitch({value, onChange}: FullScreenVideoSwitchPr
       description={t('session.menu.fullScreenVideoDescription')}
       value={value}
       onChange={onChange}
+    />
+  );
+}
+
+type TouchModeSelectorProps = {value: TouchMode; onChange: (mode: TouchMode) => void};
+
+/** Chooses between trackpad and direct touch mouse control on touch screens. */
+export function TouchModeSelector({value, onChange}: TouchModeSelectorProps) {
+  const t = useT();
+  return (
+    <Selector
+      label={t('session.menu.touchMode')}
+      description={t('session.menu.touchModeDescription')}
+      value={value}
+      onChange={next => {
+        if (next === 'trackpad' || next === 'direct') onChange(next);
+      }}
+      options={[
+        {value: 'trackpad', label: t('session.menu.touchModeTrackpad')},
+        {value: 'direct', label: t('session.menu.touchModeDirect')},
+      ]}
     />
   );
 }
@@ -182,7 +207,10 @@ export default function SessionMenu(props: Props) {
 
   const hasDisplaySection = props.textSize !== null || !props.isTerminal;
   const hasInputSection =
-    props.keyboardCapture !== null || props.keyBar !== null || props.remoteComposition !== null;
+    props.keyboardCapture !== null ||
+    props.keyBar !== null ||
+    props.remoteComposition !== null ||
+    props.touchMode != null;
 
   return (
     <Drawer isOpen={isOpen} onOpenChange={onOpenChange} label={t('session.menu.label')} width={420}>
@@ -408,6 +436,9 @@ export default function SessionMenu(props: Props) {
                           value={props.remoteComposition}
                           onChange={props.onRemoteCompositionChange}
                         />
+                      )}
+                      {props.touchMode != null && props.onTouchModeChange && (
+                        <TouchModeSelector value={props.touchMode} onChange={props.onTouchModeChange} />
                       )}
                     </VStack>
                   )}

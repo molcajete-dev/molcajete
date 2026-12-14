@@ -118,6 +118,11 @@ export const enSession = {
     'Each key shows up as you press it, and the remote computer turns the keys into Hangul. Switch between Hangul and English with Caps Lock.',
   'session.menu.remoteCompositionDescOther':
     'Each key shows up as you press it, and the remote computer turns the keys into Hangul. Switch between Hangul and English with the 한/영 key or right Alt.',
+  'session.menu.touchMode': 'Touch mode',
+  'session.menu.touchModeDescription':
+    'How a touch screen controls the remote mouse. Trackpad moves the pointer relative to your finger; direct touch clicks where you tap.',
+  'session.menu.touchModeTrackpad': 'Trackpad',
+  'session.menu.touchModeDirect': 'Direct touch',
   'session.menu.reconnectWithIronRdp': 'Reconnect with IronRDP',
   'session.menu.reconnectWithIronRdpDescription':
     'Runs RDP in this browser for less delay. Recording, sharing and the file panel are not available there.',
@@ -181,6 +186,12 @@ export const enSession = {
   'session.guide.touchLinkWay': 'Tap a link, then Open, to open it in a new tab.',
   'session.guide.touchBarWay':
     'The bar under the terminal has Esc, Tab, Ctrl and the arrow keys. Its last two buttons show or hide the keyboard and open the session menu.',
+  'session.guide.trackpadHeading': 'Trackpad',
+  'session.guide.trackpadMoveWay': 'Drag with one finger to move the pointer.',
+  'session.guide.trackpadClickWay': 'Tap to left-click, or tap with two fingers to right-click.',
+  'session.guide.trackpadDragWay': 'Touch and hold, then drag, to drag items or select text.',
+  'session.guide.trackpadScrollWay': 'Drag with two fingers to scroll.',
+  'session.guide.trackpadSwitchWay': 'Switch between trackpad and direct touch anytime in the session menu.',
 
   'session.keyBar.locked': '{label}, locked',
   'session.keyBar.left': 'Left',

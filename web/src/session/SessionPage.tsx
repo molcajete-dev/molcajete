@@ -71,6 +71,7 @@ import DropOverlay from './DropOverlay';
 import {useFileDrop} from './useFileDrop';
 import {claimResumeId, reconnectDelay, type ResumeClaim} from './resume';
 import {toggleKeyboardCapture, useBeforeUnload, useKeyboardCapture} from './useKeyboardCapture';
+import {useTouchMode, type TouchMode} from './touchMode';
 
 const styles = stylex.create({
   // The remote screen, and under it the terminal key bar when it shows.
@@ -81,10 +82,11 @@ const styles = stylex.create({
     display: 'flex',
     flexDirection: 'column',
     backgroundColor: 'black',
+    overscrollBehavior: 'none',
   },
   // What the on-screen keyboard leaves in view, instead of the whole window.
   visible: (top: number, height: number) => ({top, bottom: 'auto', height}),
-  display: {position: 'relative', flexGrow: 1, minHeight: 0, overflow: 'hidden'},
+  display: {position: 'relative', flexGrow: 1, minHeight: 0, overflow: 'hidden', touchAction: 'none'},
   // Text that starts at the very edge of the window is hard to read. A
   // margin, unlike a padding, is left out of the size the client gives the
   // terminal, and shows the frame's black.
@@ -155,6 +157,8 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
   const terminal = isTerminal(protocol);
   // A device used by finger: no shortcuts, and the key bar unless this browser chose otherwise.
   const isCoarsePointer = useMediaQuery('(pointer: coarse)');
+  const hasTouchScreen = useMediaQuery('(any-pointer: coarse)');
+  const [touchMode, setTouchMode] = useTouchMode();
   const canCopy = isLoaded && !restrictions.disableCopy;
   const canPaste = isLoaded && !restrictions.disablePaste && !restrictions.readOnly;
   const noteLocalWrittenRef = useRef((_text: string) => {});
@@ -307,6 +311,11 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
   useEffect(() => {
     if (mode) client()?.set_terminal_shortcuts(terminal);
   }, [mode, client, terminal]);
+
+  const effectiveTouchMode: TouchMode = !terminal && !restrictions.readOnly ? touchMode : 'direct';
+  useEffect(() => {
+    if (mode) client()?.set_touch_mode(effectiveTouchMode);
+  }, [mode, client, effectiveTouchMode]);
 
   // The text size of a terminal: sent now, and remembered for the next session.
   const textSize = useRef(display.textSize);
@@ -597,7 +606,9 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
       () => showToast({body: t('session.menu.captureKeyboardFailedToast'), type: 'error'}),
     );
   const hasKeyBar = wantsKeyBar && isConnected;
-  const visibleFrame = useVisibleFrame(hasKeyBar);
+  const visibleFrame = useVisibleFrame(
+    hasKeyBar || (isCoarsePointer && isConnected && !restrictions.readOnly),
+  );
   const keyboardOpen = visibleFrame !== null && isKeyboardOpen(visibleFrame.height, window.innerHeight);
   // The keyboard opens for the input sink when it takes focus within a tap,
   // and closes when it loses focus.
@@ -698,10 +709,19 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
       )}
 
       {/* The key bar has the menu button itself. */}
-      {isConnected && !hasKeyBar && <SessionMenuButton onOpen={() => setMenuOpen(true)} />}
+      {isConnected && !hasKeyBar && (
+        <SessionMenuButton
+          onOpen={() => setMenuOpen(true)}
+          isKeyboardOpen={keyboardOpen}
+          onToggleKeyboard={
+            isCoarsePointer && !terminal && !restrictions.readOnly ? toggleKeyboard : undefined
+          }
+        />
+      )}
       {isConnected && isGuideDue && !session.required && !isMenuOpen && (
         <SessionGuide
           terminal={terminal ? {hasLinks: hasLinks(protocol), isTouch: hasKeyBar} : null}
+          isTrackpad={!terminal && isCoarsePointer && effectiveTouchMode === 'trackpad'}
           canCaptureKeyboard={canCaptureKeyboard}
           onDismiss={dismissGuide}
         />
@@ -794,6 +814,8 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
         onOpenFiles={files.filesystems.length > 0 ? openFiles : null}
         microphone={microphoneControl}
         camera={cameraControl}
+        touchMode={!terminal && !restrictions.readOnly && hasTouchScreen ? touchMode : null}
+        onTouchModeChange={setTouchMode}
       />
 
       <FilesDrawer
