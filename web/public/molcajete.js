@@ -1206,6 +1206,10 @@ export class MolcajeteSession {
   }
 
   set_auto_resize(enabled) {
+    if (enabled && this.#worker) {
+      const r = this.#container.getBoundingClientRect();
+      this.#post("set_viewport", r.width, r.height, devicePixelRatio || 1);
+    }
     this.call("set_auto_resize", enabled);
   }
 
