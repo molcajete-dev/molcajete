@@ -54,11 +54,13 @@ async function open(mode) {
     window.sent = [];
     window.mice = [];
     window.mousePoints = [];
+    window.sizes = [];
     window.zooms = [];
     // Keys and button masks together, in the order they went out.
     window.wire = [];
     const keyIns = /3\.key,\d+\.(\d+),1\.([01]);/g;
     const mouseIns = /5\.mouse,\d+\.(\d+),\d+\.(\d+),\d+\.(\d+);/g;
+    const sizeIns = /4\.size,\d+\.(\d+),\d+\.(\d+);/g;
     // Main-thread mode: `key` instructions on the tunnel.
     // Worker mode: the worker, to hand it what the server says.
     window.Worker = class extends Worker {
@@ -89,6 +91,9 @@ async function open(mode) {
           window.mice.push(Number(mask));
           window.mousePoints.push([Number(x), Number(y), Number(mask)]);
           window.wire.push(Number(mask));
+        }
+        for (const [, w, h] of data.matchAll(sizeIns)) {
+          window.sizes.push([Number(w), Number(h)]);
         }
       }
       close() {}
@@ -122,6 +127,8 @@ window.ready = true;
       self.postMessage({ type: "event", event: "test-key", detail: keysym + (pressed === "1" ? " down" : " up") });
     for (const [, x, y, mask] of data.matchAll(/5\\.mouse,\\d+\\.(\\d+),\\d+\\.(\\d+),\\d+\\.(\\d+);/g))
       self.postMessage({ type: "event", event: "test-mouse", detail: [Number(x), Number(y), Number(mask)] });
+    for (const [, w, h] of data.matchAll(/4\\.size,\\d+\\.(\\d+),\\d+\\.(\\d+);/g))
+      self.postMessage({ type: "event", event: "test-size", detail: [Number(w), Number(h)] });
   }
   close() {}
 };
@@ -149,6 +156,7 @@ ${source}`,
         window.mice.push(mask);
         window.mousePoints.push([x, y, mask]);
       }
+      if (type === "test-size") window.sizes.push(detail);
       if (type === "test-key" || type === "test-mouse") window.wire.push(type === "test-mouse" ? detail[2] : detail);
       if (type === "zoom") window.zooms.push(detail.delta);
     });
@@ -575,6 +583,56 @@ for (const mode of ["worker", "main"]) {
     `${mode}: switching back to direct mode restores direct touch`,
   );
   assert.equal(await cursorVisible(), false, `${mode}: virtual cursor stays hidden in direct mode`);
+
+  // Pausing auto-resize (e.g. while a mobile keyboard is open) avoids
+  // sending remote `size` changes when the container shrinks and resumes
+  // without sending a redundant `size` if the container returned to the
+  // existing display size.
+  const sizes = async (actions) => {
+    await page.evaluate(() => (window.sizes = []));
+    await actions();
+    await page.waitForTimeout(1200);
+    return page.evaluate(() => window.sizes);
+  };
+  const resizeContainer = (w, h) =>
+    page.evaluate(
+      ([w, h]) => {
+        const c = document.getElementById("c");
+        c.style.width = `${w}px`;
+        c.style.height = `${h}px`;
+      },
+      [w, h],
+    );
+  assert.deepEqual(
+    await sizes(async () => {
+      await page.evaluate(() => window.session.set_auto_resize(false));
+      await resizeContainer(200, 100);
+    }),
+    [],
+    `${mode}: paused auto-resize sends no size when container shrinks`,
+  );
+  assert.deepEqual(
+    await sizes(async () => {
+      await resizeContainer(200, 200);
+      await page.evaluate(() => window.session.set_auto_resize(true));
+    }),
+    [],
+    `${mode}: resuming auto-resize at the same display size sends no redundant size`,
+  );
+  assert.deepEqual(
+    await sizes(async () => {
+      await page.evaluate(() => window.session.set_auto_resize(false));
+      await resizeContainer(160, 120);
+      await page.waitForTimeout(50);
+      await page.evaluate(() => window.session.set_auto_resize(true));
+    }),
+    [[160, 120]],
+    `${mode}: resuming auto-resize at a different size sends the new size`,
+  );
+  await resizeContainer(200, 200);
+  await page.evaluate(() => window.session.call("debug_feed", "4.size,1.0,3.200,3.200;4.sync,1.1;"));
+  await page.waitForFunction(() => document.querySelector("canvas").getBoundingClientRect().height === 200);
+  await page.evaluate(() => (window.sizes = []));
 
   // A click ends a composition the local IME has not finished: its text is
   // typed once, before the button goes down, and a key held meanwhile stays
