@@ -97,6 +97,7 @@ Press **Ctrl+Alt+Shift** (or tap the menu button) to open the session menu:
 
 - **Copy & paste**: selecting text in an SSH terminal sends it to the clipboard; `Cmd+C` (macOS) or `Ctrl+Shift+C` (elsewhere) re-copies the active selection (`Ctrl+C` remains interrupt). `Cmd+V` / `Ctrl+Shift+V` paste without triggering browser permission prompts.
 - **Clickable links**: `Cmd+click` (macOS) or `Ctrl+click` (elsewhere) opens underlined URLs (`http://`, `https://`, `mailto:`) in a new tab without sending the click to the remote shell.
+- **Touch gestures (desktops)**: on touch devices, RDP and VNC sessions default to **Trackpad** mode—drag with one finger to move the pointer, tap to left-click, tap with two fingers to right-click, tap with three fingers to middle-click, touch and hold (500 ms) then drag to drag items or select text, and drag with two fingers to scroll. A keyboard button attached to the floating menu button toggles the on-screen keyboard, and you can switch between **Trackpad** and **Direct touch** in the session menu (*Display & input* → *Touch mode*).
 - **Touch gestures (terminals)**: drag to scroll, touch and hold (500 ms) to select text, tap to focus and open the on-screen keyboard, and pinch with two fingers to change text size.
 - **Key bars**:
   - **Terminal key bar** (shown automatically on touch devices): `Esc`, `Tab`, `Ctrl`, arrows (auto-repeat on hold), `Alt`, paste, `|` `/` `-` `~`, `Home`, `End`, `PgUp`, `PgDn`, keyboard toggle, and session menu button.

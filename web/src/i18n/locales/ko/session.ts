@@ -118,6 +118,11 @@ export const koSession = {
     '누르는 키가 즉시 전달되며 원격 컴퓨터가 한글을 조합합니다. Caps Lock으로 한/영을 전환하세요.',
   'session.menu.remoteCompositionDescOther':
     '누르는 키가 즉시 전달되며 원격 컴퓨터가 한글을 조합합니다. 한/영 키 또는 오른쪽 Alt로 전환하세요.',
+  'session.menu.touchMode': '터치 입력',
+  'session.menu.touchModeDescription':
+    '터치 화면에서 원격 마우스를 조작하는 방식입니다. 트랙패드는 손가락 이동에 따라 포인터를 움직이고, 직접 터치는 누른 위치를 바로 클릭합니다.',
+  'session.menu.touchModeTrackpad': '트랙패드',
+  'session.menu.touchModeDirect': '직접 터치',
   'session.menu.reconnectWithIronRdp': 'IronRDP로 다시 연결',
   'session.menu.reconnectWithIronRdpDescription':
     '지연을 줄이기 위해 브라우저에서 RDP를 실행합니다. 녹화, 공유 및 파일 패널은 사용할 수 없습니다.',
@@ -180,6 +185,12 @@ export const koSession = {
   'session.guide.touchLinkWay': '링크를 탭한 뒤 열기를 누르면 새 탭에서 열립니다.',
   'session.guide.touchBarWay':
     '터미널 아래 바에는 Esc, Tab, Ctrl 및 방향키가 있습니다. 마지막 두 버튼으로 키보드를 켜고 끄거나 세션 메뉴를 열 수 있습니다.',
+  'session.guide.trackpadHeading': '트랙패드',
+  'session.guide.trackpadMoveWay': '한 손가락으로 드래그해 포인터를 움직이세요.',
+  'session.guide.trackpadClickWay': '한 손가락 탭으로 왼쪽 클릭, 두 손가락 탭으로 오른쪽 클릭합니다.',
+  'session.guide.trackpadDragWay': '길게 누른 뒤 드래그해 항목을 옮기거나 텍스트를 선택하세요.',
+  'session.guide.trackpadScrollWay': '두 손가락으로 드래그해 스크롤하세요.',
+  'session.guide.trackpadSwitchWay': '세션 메뉴에서 언제든 트랙패드와 직접 터치를 전환할 수 있습니다.',
 
   'session.keyBar.locked': '{label}, 고정됨',
   'session.keyBar.left': '왼쪽',

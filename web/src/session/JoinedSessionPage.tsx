@@ -1,6 +1,7 @@
 // A session someone else opened, joined through a share link (`#/join/<token>`)
 // or watched by an administrator (`#/watch/<session id>`).
 import {useCallback, useEffect, useRef, useState} from 'react';
+import {useMediaQuery} from '@astryxdesign/core/hooks';
 import * as stylex from '@stylexjs/stylex';
 import {Drawer, DrawerHeader} from '@astryxdesign/core/Drawer';
 import {Layout, LayoutContent, LayoutFooter} from '@astryxdesign/core/Layout';
@@ -24,11 +25,12 @@ import {useMenuShortcut} from './useMenuShortcut';
 import {useClipboardSync} from './useClipboardSync';
 import StatusOverlay from './StatusOverlay';
 import SessionMenuButton from './SessionMenuButton';
-import {FullScreenVideoSwitch, KeyboardCaptureSwitch, type ScaleMode} from './SessionMenu';
+import {FullScreenVideoSwitch, KeyboardCaptureSwitch, TouchModeSelector, type ScaleMode} from './SessionMenu';
 import ClipboardSection from './ClipboardSection';
 import {CornerBadges, RecordingBadge} from './SessionBadges';
 import {REFRESH_MS, sharingApi} from './sharing';
 import {toggleKeyboardCapture, useBeforeUnload, useKeyboardCapture} from './useKeyboardCapture';
+import {useTouchMode} from './touchMode';
 
 const styles = stylex.create({
   frame: {
@@ -38,8 +40,9 @@ const styles = stylex.create({
     display: 'flex',
     flexDirection: 'column',
     backgroundColor: 'black',
+    overscrollBehavior: 'none',
   },
-  display: {position: 'relative', flexGrow: 1, minHeight: 0, overflow: 'hidden'},
+  display: {position: 'relative', flexGrow: 1, minHeight: 0, overflow: 'hidden', touchAction: 'none'},
 });
 
 /** A share link's token, or the tunnel id of the session an administrator watches. */
@@ -146,6 +149,8 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [scaleMode, setScaleMode] = useState<ScaleMode>('fit');
   const [clipboardSync, setClipboardSync] = useState(true);
+  const hasTouchScreen = useMediaQuery('(any-pointer: coarse)');
+  const [touchMode, setTouchMode] = useTouchMode();
 
   const onEvent = useCallback(
     (event: SessionEvent) => {
@@ -195,6 +200,9 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
 
   const isConnected = session.status.kind === 'connected';
   const canControl = joined !== null && !joined.readOnly;
+  useEffect(() => {
+    if (mode) client()?.set_touch_mode(canControl ? touchMode : 'direct');
+  }, [mode, client, canControl, touchMode]);
   const keyboardCapture = useKeyboardCapture(isConnected);
   useBeforeUnload(isConnected);
   const canCaptureKeyboard = canControl && keyboardCapture.isSupported;
@@ -334,15 +342,20 @@ export default function JoinedSessionPage({kind, id}: JoinTarget) {
                     />
                   )}
                 </VStack>
-                {canCaptureKeyboard && (
+                {(canCaptureKeyboard || (canControl && hasTouchScreen)) && (
                   <>
                     <Divider />
                     <VStack gap={4}>
                       <Heading level={3}>{t('session.menu.inputHeading')}</Heading>
-                      <KeyboardCaptureSwitch
-                        value={keyboardCapture.isActive}
-                        onChange={onKeyboardCaptureChange}
-                      />
+                      {canCaptureKeyboard && (
+                        <KeyboardCaptureSwitch
+                          value={keyboardCapture.isActive}
+                          onChange={onKeyboardCaptureChange}
+                        />
+                      )}
+                      {canControl && hasTouchScreen && (
+                        <TouchModeSelector value={touchMode} onChange={setTouchMode} />
+                      )}
                     </VStack>
                   </>
                 )}

@@ -11,6 +11,7 @@
 import init, { MolcajeteClient } from "./pkg/molcajete_client.js";
 import { RecordingPlayer } from "./molcajete-player.js";
 import { FileTransfers } from "./molcajete-files.js";
+import { Trackpad, TrackpadCursor, TRACKPAD_HOLD_MS } from "./molcajete-trackpad.js";
 
 /** Saves a Blob the browser holds as a download. */
 function saveBlob(blob, name) {
@@ -239,6 +240,7 @@ export class MolcajeteSession {
     else await session.#startMain();
     session.#installTerminalShortcuts();
     session.#installTerminalTouch();
+    session.#installDesktopTouch();
     if (options.binary === false) session.call("set_binary_tunnel", false);
     if (options.zstd === false) {
       session.#zstd = false;
@@ -292,6 +294,12 @@ export class MolcajeteSession {
   #player = null; // main-thread mode
   #files = null; // main-thread mode
   #nextTransfer = 1;
+  #touchMode = "direct";
+  #trackpad = new Trackpad();
+  #trackpadCursor = null;
+  #trackpadHoldTimer = 0;
+  #trackpadVisible = false;
+  #savedTouchAction = null;
 
   /** "worker" or "main". */
   mode;
@@ -317,6 +325,7 @@ export class MolcajeteSession {
       // The WebGL context is back, empty: the player draws its position again.
       if (type === "context-lost" && !detail) this.#player?.redraw();
       if (this.#onAudio(type, detail)) return;
+      if (type === "resize" && this.#trackpadVisible) this.#syncTrackpadCursor(true);
       this.#track(type, detail);
       this.#handler?.(type, detail);
     });
@@ -406,6 +415,8 @@ export class MolcajeteSession {
       }
       this.#scale = detail.scale;
       this.#placePreedit();
+      this.#trackpadCursor?.setScale(detail.scale);
+      if (this.#trackpadVisible) this.#syncTrackpadCursor(true);
       return;
     }
     if (type === "text-cursor") {
@@ -416,6 +427,7 @@ export class MolcajeteSession {
     if (type === "cursor") {
       this.#cursor = detail;
       this.#canvas.style.cursor = cssCursor(detail, this.#cursorDensity);
+      this.#trackpadCursor?.setRemoteCursor(detail, this.#scale);
       return;
     }
     if (this.#onAudio(type, detail)) return;
@@ -477,6 +489,15 @@ export class MolcajeteSession {
     else if (type === "state" && detail === "connecting") {
       this.#selection = null;
       this.#link = null;
+      this.#cancelTrackpad();
+      this.#trackpad.reset();
+      this.#trackpadVisible = false;
+      this.#trackpadCursor?.hide();
+    } else if (type === "state" && detail === "disconnected") {
+      this.#cancelTrackpad();
+      this.#trackpad.reset();
+      this.#trackpadVisible = false;
+      this.#trackpadCursor?.hide();
     }
   }
 
@@ -661,6 +682,171 @@ export class MolcajeteSession {
         }
       }, capture);
     }
+  }
+
+  #canvasMetrics() {
+    const container = this.#container;
+    const canvas = this.#canvas ?? container.querySelector("canvas") ?? container;
+    const cr = canvas.getBoundingClientRect();
+    const pr = container.getBoundingClientRect();
+    return {
+      offsetX: cr.left - pr.left,
+      offsetY: cr.top - pr.top,
+      width: Math.min(cr.width, pr.width || cr.width),
+      height: Math.min(cr.height, pr.height || cr.height),
+      left: cr.left,
+      top: cr.top,
+    };
+  }
+
+  #syncTrackpadCursor(visible) {
+    if (!this.#trackpadCursor && visible) {
+      this.#trackpadCursor = new TrackpadCursor(this.#container);
+      if (this.#cursor) this.#trackpadCursor.setRemoteCursor(this.#cursor, this.#scale);
+      else this.#trackpadCursor.setScale(this.#scale);
+    }
+    this.#trackpadVisible = visible;
+    if (!this.#trackpadCursor) return;
+    if (!visible) {
+      this.#trackpadCursor.hide();
+      return;
+    }
+    const m = this.#canvasMetrics();
+    this.#trackpad.setBounds(m.width, m.height);
+    const { x, y } = this.#trackpad.cursor;
+    this.#trackpadCursor.update(m.offsetX, m.offsetY, x, y, {
+      visible: true,
+      dragging: this.#trackpad.isDragging,
+    });
+  }
+
+  #applyTrackpad(actions) {
+    for (const a of actions) {
+      if (a.kind === "move") {
+        this.call("pointer", a.x, a.y, a.buttons);
+      } else if (a.kind === "click") {
+        this.#finishComposition();
+        this.call("pointer", a.x, a.y, a.button);
+        this.call("pointer", a.x, a.y, 0);
+      } else if (a.kind === "wheel") {
+        this.call("pointer", a.x, a.y, 0);
+        this.call("wheel", a.dy, 0);
+      } else if (a.kind === "haptic") {
+        navigator.vibrate?.(10);
+      }
+    }
+  }
+
+  #cancelTrackpad() {
+    clearTimeout(this.#trackpadHoldTimer);
+    this.#trackpadHoldTimer = 0;
+    this.#applyTrackpad(this.#trackpad.cancel());
+  }
+
+  /**
+   * Trackpad-style touch gestures for desktop sessions (RDP, VNC). Intercepts
+   * touch pointer events ahead of the canvas listeners when `touchMode` is
+   * `"trackpad"` and not in a terminal, without focusing the input sink so the
+   * on-screen keyboard does not open on every tap.
+   */
+  #installDesktopTouch() {
+    if (this.#playback) return;
+    const container = this.#container;
+    const capture = { capture: true };
+    const captureNonPassive = { capture: true, passive: false };
+    const isTrackpadTouch = (e) => !this.#terminal && this.#touchMode === "trackpad" && e.pointerType === "touch";
+
+    this.#listen(
+      container,
+      "pointerdown",
+      (e) => {
+        if (e.pointerType !== "touch") {
+          const m = this.#canvasMetrics();
+          this.#trackpad.setBounds(m.width, m.height);
+          this.#trackpad.syncPointer(e.clientX - m.left, e.clientY - m.top);
+          if (this.#trackpadVisible) this.#syncTrackpadCursor(false);
+          return;
+        }
+        if (!isTrackpadTouch(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.#resumeAudio();
+        try {
+          container.setPointerCapture(e.pointerId);
+        } catch {
+          // Synthetic test events may not have an active pointerId to capture.
+        }
+        const m = this.#canvasMetrics();
+        this.#trackpad.setBounds(m.width, m.height);
+        this.#applyTrackpad(this.#trackpad.down(e.pointerId, { x: e.clientX, y: e.clientY }, e.timeStamp));
+        this.#syncTrackpadCursor(true);
+        clearTimeout(this.#trackpadHoldTimer);
+        this.#trackpadHoldTimer = 0;
+        if (this.#trackpad.isPending) {
+          this.#trackpadHoldTimer = setTimeout(() => {
+            this.#trackpadHoldTimer = 0;
+            this.#applyTrackpad(this.#trackpad.hold(performance.now()));
+            if (this.#trackpadVisible) this.#syncTrackpadCursor(true);
+          }, TRACKPAD_HOLD_MS);
+        }
+      },
+      captureNonPassive,
+    );
+
+    this.#listen(
+      container,
+      "pointermove",
+      (e) => {
+        if (e.pointerType !== "touch") {
+          const m = this.#canvasMetrics();
+          this.#trackpad.setBounds(m.width, m.height);
+          this.#trackpad.syncPointer(e.clientX - m.left, e.clientY - m.top);
+          if (this.#trackpadVisible) this.#syncTrackpadCursor(false);
+          return;
+        }
+        if (!isTrackpadTouch(e) || !this.#trackpad.hasActiveTouches) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const m = this.#canvasMetrics();
+        this.#trackpad.setBounds(m.width, m.height);
+        this.#applyTrackpad(this.#trackpad.move(e.pointerId, { x: e.clientX, y: e.clientY }, e.timeStamp));
+        if (!this.#trackpad.isPending) {
+          clearTimeout(this.#trackpadHoldTimer);
+          this.#trackpadHoldTimer = 0;
+        }
+        this.#syncTrackpadCursor(true);
+      },
+      captureNonPassive,
+    );
+
+    this.#listen(
+      container,
+      "pointerup",
+      (e) => {
+        if (e.pointerType !== "touch" || !isTrackpadTouch(e) || !this.#trackpad.hasActiveTouches) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.#applyTrackpad(this.#trackpad.up(e.pointerId, e.timeStamp));
+        if (!this.#trackpad.isPending) {
+          clearTimeout(this.#trackpadHoldTimer);
+          this.#trackpadHoldTimer = 0;
+        }
+        this.#syncTrackpadCursor(true);
+      },
+      captureNonPassive,
+    );
+
+    this.#listen(
+      container,
+      "pointercancel",
+      (e) => {
+        if (e.pointerType !== "touch" || !isTrackpadTouch(e) || !this.#trackpad.hasActiveTouches) return;
+        e.stopPropagation();
+        this.#cancelTrackpad();
+        if (this.#trackpadVisible) this.#syncTrackpadCursor(true);
+      },
+      capture,
+    );
   }
 
   /**
@@ -922,6 +1108,34 @@ export class MolcajeteSession {
   set_terminal_shortcuts(enabled) {
     this.#terminal = enabled;
     this.#heldPointer = null;
+    if (enabled) {
+      this.#cancelTrackpad();
+      this.#trackpadVisible = false;
+      this.#trackpadCursor?.hide();
+    }
+  }
+
+  /**
+   * Chooses how touch screens control the remote mouse on desktop sessions:
+   * `"trackpad"` (relative pointer moves, taps, two-finger scroll) or
+   * `"direct"` (taps and drags map directly to screen coordinates).
+   */
+  set_touch_mode(mode) {
+    const next = mode === "trackpad" ? "trackpad" : "direct";
+    if (next === this.#touchMode) return;
+    this.#touchMode = next;
+    this.#cancelTrackpad();
+    if (next === "trackpad") {
+      if (this.#savedTouchAction === null) this.#savedTouchAction = this.#container.style.touchAction;
+      this.#container.style.touchAction = "none";
+    } else {
+      if (this.#savedTouchAction !== null) {
+        this.#container.style.touchAction = this.#savedTouchAction;
+        this.#savedTouchAction = null;
+      }
+      this.#trackpadVisible = false;
+      this.#trackpadCursor?.hide();
+    }
   }
 
   send_clipboard(text) {
@@ -1090,6 +1304,14 @@ export class MolcajeteSession {
 
   /** Disconnects and releases all resources. */
   free() {
+    clearTimeout(this.#trackpadHoldTimer);
+    this.#trackpadHoldTimer = 0;
+    if (this.#savedTouchAction !== null) {
+      this.#container.style.touchAction = this.#savedTouchAction;
+      this.#savedTouchAction = null;
+    }
+    this.#trackpadCursor?.destroy();
+    this.#trackpadCursor = null;
     this.#player?.close();
     this.disconnect();
     for (const remove of this.#listeners.splice(0)) remove();

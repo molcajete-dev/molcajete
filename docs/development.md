@@ -103,7 +103,7 @@ Build `web/public/pkg` first (`scripts/build-web.sh` or `SKIP_UI=1 scripts/build
 | Test file | Coverage |
 | --- | --- |
 | `renderer.test.mjs` | 28 WebGL2 pixel tests vs reference semantics (`cfill` modes, unbounded clears, copies, `transfer` ROPs, PNG alpha, JPEG, atomic frames, layer tree, `arc`/clip/`lfill`/`stroke`/transform, cursor, zstd images at all depths, staging canvas). |
-| `input.test.mjs` | Korean IME composition, click-while-composing flush, Windows AltGr, held modifiers, terminal touch gestures, and mouse wheel notches/smooth deltas in worker and main-thread modes. |
+| `input.test.mjs` | Korean IME composition, click-while-composing flush, Windows AltGr, held modifiers, terminal touch gestures, desktop trackpad gestures, and mouse wheel notches/smooth deltas in worker and main-thread modes. |
 | `cursor.test.mjs` | CSS cursor resolution (`image-set`) and hotspot scaling across DPR values and fallback browsers. |
 | `binary.test.mjs` | `molcajete-binary-v1` vs text tunnel across PNG, JPEG, zstd, PCM audio, H.264 video (if `ffmpeg` available), and `apply-us` replies. |
 | `audio.test.mjs` | Page-shared `AudioContext`, suspended autoplay notification (`audio {blocked}`), and gesture unlock. |

@@ -1,11 +1,14 @@
 import {useEffect, useRef, useState, type PointerEvent as ReactPointerEvent} from 'react';
 import * as stylex from '@stylexjs/stylex';
 import {Card} from '@astryxdesign/core/Card';
+import {VStack} from '@astryxdesign/core/Stack';
 import {IconButton} from '@astryxdesign/core/IconButton';
+import {ToggleButton} from '@astryxdesign/core/ToggleButton';
 import {Icon} from '@astryxdesign/core/Icon';
 import {Bars3Icon} from '@heroicons/react/24/outline';
 import {useT} from '../i18n';
 import {readPreference, writePreference} from './storage';
+import KeyboardIcon from './KeyboardIcon';
 
 /** Gap kept between the button and the window edge. */
 const MARGIN = 8;
@@ -50,21 +53,31 @@ function useWindowSize() {
   return size;
 }
 
+type Props = {
+  onOpen: () => void;
+  /** Optional mobile keyboard toggle stacked below the menu button. */
+  isKeyboardOpen?: boolean;
+  onToggleKeyboard?: () => void;
+};
+
 /** A small button over the remote screen that opens the session menu. Drag it out of the way. */
-export default function SessionMenuButton({onOpen}: {onOpen: () => void}) {
+export default function SessionMenuButton({onOpen, isKeyboardOpen = false, onToggleKeyboard}: Props) {
   const t = useT();
   const rootRef = useRef<HTMLDivElement>(null);
   const pressRef = useRef<Press | null>(null);
+  const wasDraggedRef = useRef(false);
   const [position, setPosition] = useState(() => readPreference('menuButton', DEFAULT_POSITION));
+  const latestPositionRef = useRef(position);
   const [isDragging, setIsDragging] = useState(false);
   const viewport = useWindowSize();
+  const hasKeyboardToggle = Boolean(onToggleKeyboard);
 
   // The button's own size is only known once it is laid out.
   const [size, setSize] = useState({width: 0, height: 0});
   useEffect(() => {
     const rect = rootRef.current?.getBoundingClientRect();
     if (rect) setSize({width: rect.width, height: rect.height});
-  }, []);
+  }, [hasKeyboardToggle]);
 
   const rangeX = Math.max(0, viewport.width - size.width - 2 * MARGIN);
   const rangeY = Math.max(0, viewport.height - size.height - 2 * MARGIN);
@@ -73,6 +86,7 @@ export default function SessionMenuButton({onOpen}: {onOpen: () => void}) {
 
   const onPointerDown = (event: ReactPointerEvent) => {
     if (event.button !== 0) return;
+    wasDraggedRef.current = false;
     pressRef.current = {
       startX: event.clientX,
       startY: event.clientY,
@@ -80,8 +94,6 @@ export default function SessionMenuButton({onOpen}: {onOpen: () => void}) {
       offsetY: event.clientY - top,
       hasDragged: false,
     };
-    // Keep receiving the pointer however fast it leaves the button.
-    rootRef.current?.setPointerCapture(event.pointerId);
   };
 
   const onPointerMove = (event: ReactPointerEvent) => {
@@ -91,32 +103,55 @@ export default function SessionMenuButton({onOpen}: {onOpen: () => void}) {
       const travel = Math.hypot(event.clientX - press.startX, event.clientY - press.startY);
       if (travel < DRAG_THRESHOLD) return;
       press.hasDragged = true;
+      wasDraggedRef.current = true;
       setIsDragging(true);
+      // Capture only once dragging starts so plain taps reach individual buttons.
+      try {
+        rootRef.current?.setPointerCapture(event.pointerId);
+      } catch {
+        // Synthetic pointer events may not be capturable.
+      }
     }
-    setPosition({
+    const next = {
       x: rangeX > 0 ? clamp((event.clientX - press.offsetX - MARGIN) / rangeX) : 0,
       y: rangeY > 0 ? clamp((event.clientY - press.offsetY - MARGIN) / rangeY) : 0,
-    });
+    };
+    latestPositionRef.current = next;
+    setPosition(next);
   };
 
   const onPointerUp = () => {
-    if (!pressRef.current?.hasDragged) return;
+    const press = pressRef.current;
+    pressRef.current = null;
+    if (!press?.hasDragged) return;
     setIsDragging(false);
-    writePreference('menuButton', position);
+    writePreference('menuButton', latestPositionRef.current);
   };
 
   const onPointerCancel = () => {
     pressRef.current = null;
+    wasDraggedRef.current = false;
     setIsDragging(false);
   };
 
-  // Mouse, touch and keyboard activation all end in a click here; the one
-  // that ends a drag is not a request to open the menu.
-  const onClick = () => {
-    const hasDragged = pressRef.current?.hasDragged;
-    pressRef.current = null;
-    if (!hasDragged) onOpen();
+  const consumeDragClick = () => {
+    if (!wasDraggedRef.current) return false;
+    wasDraggedRef.current = false;
+    return true;
   };
+
+  const menuButton = (
+    <IconButton
+      label={t('session.menu.label')}
+      tooltip={isDragging ? undefined : t('session.menu.label')}
+      icon={<Icon icon={Bars3Icon} />}
+      variant="ghost"
+      size="sm"
+      onClick={() => {
+        if (!consumeDragClick()) onOpen();
+      }}
+    />
+  );
 
   return (
     <div
@@ -128,16 +163,39 @@ export default function SessionMenuButton({onOpen}: {onOpen: () => void}) {
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}
-      onClick={onClick}>
+      onClickCapture={event => {
+        if (wasDraggedRef.current) {
+          wasDraggedRef.current = false;
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}>
       {/* The card gives the button a surface of its own: remote screens can be any colour. */}
       <Card padding={0} elevation="med">
-        <IconButton
-          label={t('session.menu.label')}
-          tooltip={isDragging ? undefined : t('session.menu.label')}
-          icon={<Icon icon={Bars3Icon} />}
-          variant="ghost"
-          size="sm"
-        />
+        {onToggleKeyboard ? (
+          <VStack gap={0}>
+            {menuButton}
+            <ToggleButton
+              label={isKeyboardOpen ? t('session.keyBar.hideKeyboard') : t('session.keyBar.showKeyboard')}
+              tooltip={
+                isDragging
+                  ? undefined
+                  : isKeyboardOpen
+                    ? t('session.keyBar.hideKeyboard')
+                    : t('session.keyBar.showKeyboard')
+              }
+              size="sm"
+              isIconOnly
+              isPressed={isKeyboardOpen}
+              onPressedChange={() => {
+                if (!consumeDragClick()) onToggleKeyboard();
+              }}
+              icon={<Icon icon={KeyboardIcon} />}
+            />
+          </VStack>
+        ) : (
+          menuButton
+        )}
       </Card>
     </div>
   );

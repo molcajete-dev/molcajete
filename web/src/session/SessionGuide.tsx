@@ -66,6 +66,23 @@ function TouchWays({hasLinks}: {hasLinks: boolean}) {
   );
 }
 
+/** Touch trackpad gestures for mobile desktop sessions. */
+function TrackpadWays() {
+  const t = useT();
+  return (
+    <VStack gap={3}>
+      <Heading level={3}>{t('session.guide.trackpadHeading')}</Heading>
+      <VStack gap={4}>
+        <Way lead={<Icon icon={CursorArrowRaysIcon} />}>{t('session.guide.trackpadMoveWay')}</Way>
+        <Way lead={<Icon icon={CursorArrowRaysIcon} />}>{t('session.guide.trackpadClickWay')}</Way>
+        <Way lead={<Icon icon={HandRaisedIcon} />}>{t('session.guide.trackpadDragWay')}</Way>
+        <Way lead={<Icon icon={ArrowsUpDownIcon} />}>{t('session.guide.trackpadScrollWay')}</Way>
+        <Way lead={<Icon icon={Bars3Icon} />}>{t('session.guide.trackpadSwitchWay')}</Way>
+      </VStack>
+    </VStack>
+  );
+}
+
 /** Full-screen keyboard capture for browser-reserved shortcuts on desktop Chromium. */
 function KeyboardCaptureWays() {
   const t = useT();
@@ -92,12 +109,18 @@ type Props = {
    * the gestures and the key bar; `null` for desktops.
    */
   terminal: {hasLinks: boolean; isTouch: boolean} | null;
+  isTrackpad?: boolean;
   canCaptureKeyboard?: boolean;
   onDismiss: () => void;
 };
 
 /** Shown once in this browser, and once more on the first terminal: the session menu, copy and paste. */
-export default function SessionGuide({terminal, canCaptureKeyboard = false, onDismiss}: Props) {
+export default function SessionGuide({
+  terminal,
+  isTrackpad = false,
+  canCaptureKeyboard = false,
+  onDismiss,
+}: Props) {
   const t = useT();
   const isTouch = terminal?.isTouch === true;
   return (
@@ -124,10 +147,11 @@ export default function SessionGuide({terminal, canCaptureKeyboard = false, onDi
                 </VStack>
                 {canCaptureKeyboard && <KeyboardCaptureWays />}
               </VStack>
-            ) : canCaptureKeyboard ? (
+            ) : isTrackpad || canCaptureKeyboard ? (
               <VStack gap={5}>
                 <MenuWays />
-                <KeyboardCaptureWays />
+                {isTrackpad && <TrackpadWays />}
+                {canCaptureKeyboard && <KeyboardCaptureWays />}
               </VStack>
             ) : (
               <MenuWays />

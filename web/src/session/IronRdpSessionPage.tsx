@@ -3,6 +3,7 @@
 // connection's stored password stays on the server; the page signs in to
 // molcajeted with a one-time credential instead.
 import {useCallback, useEffect, useRef, useState} from 'react';
+import {useMediaQuery} from '@astryxdesign/core/hooks';
 import * as stylex from '@stylexjs/stylex';
 import type {UserInteraction} from '@devolutions/iron-remote-desktop';
 import {Drawer, DrawerHeader} from '@astryxdesign/core/Drawer';
@@ -18,7 +19,7 @@ import {translate, useT} from '../i18n';
 import {formatParts} from '../i18n/formatParts';
 import StatusOverlay from './StatusOverlay';
 import SessionMenuButton from './SessionMenuButton';
-import {KeyboardCaptureSwitch} from './SessionMenu';
+import {KeyboardCaptureSwitch, TouchModeSelector} from './SessionMenu';
 import {CameraBadge, CornerBadges} from './SessionBadges';
 import DeviceMenuSection, {type DeviceControl} from './DeviceMenuSection';
 import {
@@ -35,8 +36,9 @@ import type {ConnectionStatus} from './useSessionEvents';
 import {useSessionSurface} from './useSessionSurface';
 import {describeIronRdpError, ironRdpTunnelUrl, remoteDesktop} from './ironrdp';
 import {effectiveDisplay, readDisplayChoices, type ConnectionDisplay} from './displaySettings';
-import {blockPageScroll, installIronRdpTouch} from './ironrdpTouch';
+import {blockPageScroll, installIronRdpTouch, type IronRdpTouchHandle} from './ironrdpTouch';
 import {toggleKeyboardCapture, useBeforeUnload, useKeyboardCapture} from './useKeyboardCapture';
+import {useTouchMode} from './touchMode';
 
 type RdpModule = typeof import('@devolutions/iron-remote-desktop-rdp');
 
@@ -128,6 +130,15 @@ export default function IronRdpSessionPage({
   const frameRef = useRef<HTMLDivElement>(null);
   const camRef = useRef<CameraCapture | null>(null);
   const camStreaming = camEnabled && cameraRequest !== null;
+  const hasTouchScreen = useMediaQuery('(any-pointer: coarse)');
+  const [touchMode, setTouchMode] = useTouchMode();
+  const touchModeRef = useRef(touchMode);
+  const touchHandleRef = useRef<IronRdpTouchHandle | null>(null);
+
+  useEffect(() => {
+    touchModeRef.current = touchMode;
+    touchHandleRef.current?.setMode(touchMode);
+  }, [touchMode]);
 
   // No scrolling or pull to reload of the page while the session is open.
   useEffect(() => blockPageScroll(), []);
@@ -175,11 +186,16 @@ export default function IronRdpSessionPage({
       clearTimeout(timer);
       setUi((event as CustomEvent<{irgUserInteraction: UserInteraction}>).detail.irgUserInteraction);
     });
-    const removeTouch = installIronRdpTouch(element);
+    const touchHandle = installIronRdpTouch(element, {
+      initialMode: touchModeRef.current,
+      cursorHost: frame,
+    });
+    touchHandleRef.current = touchHandle;
     frame.append(element);
     return () => {
       clearTimeout(timer);
-      removeTouch();
+      touchHandle.dispose();
+      touchHandleRef.current = null;
       element.remove();
       setUi(null);
     };
@@ -433,6 +449,7 @@ export default function IronRdpSessionPage({
                     onChange={onKeyboardCaptureChange}
                   />
                 )}
+                {hasTouchScreen && <TouchModeSelector value={touchMode} onChange={setTouchMode} />}
                 {onSwitchClient && (
                   <Button
                     label={t('session.ironrdp.reconnectWithMolcajete')}

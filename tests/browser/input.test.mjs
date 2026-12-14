@@ -23,6 +23,8 @@ const HANGUL = 0xff31;
 const CAPS_LOCK = 0xffe5;
 // Bits of the button mask of a `mouse` instruction.
 const LEFT = 1;
+const MIDDLE = 2;
+const RIGHT = 4;
 const WHEEL_UP = 8;
 const WHEEL_DOWN = 16;
 // `WheelEvent.deltaMode`.
@@ -51,11 +53,12 @@ async function open(mode) {
   await page.addInitScript(() => {
     window.sent = [];
     window.mice = [];
+    window.mousePoints = [];
     window.zooms = [];
     // Keys and button masks together, in the order they went out.
     window.wire = [];
     const keyIns = /3\.key,\d+\.(\d+),1\.([01]);/g;
-    const mouseIns = /5\.mouse,\d+\.\d+,\d+\.\d+,\d+\.(\d+);/g;
+    const mouseIns = /5\.mouse,\d+\.(\d+),\d+\.(\d+),\d+\.(\d+);/g;
     // Main-thread mode: `key` instructions on the tunnel.
     // Worker mode: the worker, to hand it what the server says.
     window.Worker = class extends Worker {
@@ -81,9 +84,10 @@ async function open(mode) {
           window.sent.push(`${keysym} ${pressed === "1" ? "down" : "up"}`);
           window.wire.push(`${keysym} ${pressed === "1" ? "down" : "up"}`);
         }
-        // The button mask of each `mouse` instruction.
-        for (const [, mask] of data.matchAll(mouseIns)) {
+        // The button mask and coordinates of each `mouse` instruction.
+        for (const [, x, y, mask] of data.matchAll(mouseIns)) {
           window.mice.push(Number(mask));
+          window.mousePoints.push([Number(x), Number(y), Number(mask)]);
           window.wire.push(Number(mask));
         }
       }
@@ -116,8 +120,8 @@ window.ready = true;
   send(data) {
     for (const [, keysym, pressed] of data.matchAll(/3\\.key,\\d+\\.(\\d+),1\\.([01]);/g))
       self.postMessage({ type: "event", event: "test-key", detail: keysym + (pressed === "1" ? " down" : " up") });
-    for (const [, mask] of data.matchAll(/5\\.mouse,\\d+\\.\\d+,\\d+\\.\\d+,\\d+\\.(\\d+);/g))
-      self.postMessage({ type: "event", event: "test-mouse", detail: Number(mask) });
+    for (const [, x, y, mask] of data.matchAll(/5\\.mouse,\\d+\\.(\\d+),\\d+\\.(\\d+),\\d+\\.(\\d+);/g))
+      self.postMessage({ type: "event", event: "test-mouse", detail: [Number(x), Number(y), Number(mask)] });
   }
   close() {}
 };
@@ -140,8 +144,12 @@ ${source}`,
     window.session.set_event_handler((type, detail) => {
       if (type === "test-key") window.sent.push(detail);
       if (type === "modifiers") window.modifiers = detail;
-      if (type === "test-mouse") window.mice.push(detail);
-      if (type === "test-key" || type === "test-mouse") window.wire.push(detail);
+      if (type === "test-mouse") {
+        const [x, y, mask] = detail;
+        window.mice.push(mask);
+        window.mousePoints.push([x, y, mask]);
+      }
+      if (type === "test-key" || type === "test-mouse") window.wire.push(type === "test-mouse" ? detail[2] : detail);
       if (type === "zoom") window.zooms.push(detail.delta);
     });
     window.session.connect("ws://guac.test/tunnel");
@@ -465,6 +473,108 @@ for (const mode of ["worker", "main"]) {
     [LEFT, LEFT, LEFT, LEFT, LEFT, 0],
     `${mode}: outside terminals a drag is a drag`,
   );
+
+  // Desktop trackpad mode: relative moves, virtual cursor taps, multi-finger
+  // clicks and scroll, hold-drag, and switching back to direct touch.
+  const mousePoints = async (actions) => {
+    await page.evaluate(() => (window.mousePoints = []));
+    await actions();
+    await page.waitForTimeout(100);
+    return page.evaluate(() => window.mousePoints);
+  };
+  const cursorVisible = () =>
+    page.evaluate(() => {
+      const el = document.querySelector(".guac-trackpad-cursor");
+      return el !== null && getComputedStyle(el).display !== "none";
+    });
+  await page.evaluate(() => window.session.set_touch_mode("trackpad"));
+
+  const moved = await mousePoints(async () => {
+    await touch("touchStart", [20, 20]);
+    await touch("touchMove", [35, 25]);
+    await touch("touchMove", [60, 40]);
+    await touch("touchEnd");
+  });
+  assert.equal(moved.length >= 2, true, `${mode}: trackpad drag moves the pointer`);
+  assert.deepEqual(moved[0], [100, 100, 0], `${mode}: first touch starts virtual cursor at center`);
+  assert.ok(moved.every(([, , mask]) => mask === 0), `${mode}: trackpad drag holds no button`);
+  const lastCursor = moved.at(-1).slice(0, 2);
+  assert.ok(lastCursor[0] > 100 && lastCursor[1] > 100, `${mode}: virtual cursor moved down-right`);
+  assert.equal(await cursorVisible(), true, `${mode}: virtual cursor shows after touch`);
+
+  await page.evaluate(() => document.activeElement.blur());
+  assert.deepEqual(
+    await mousePoints(async () => {
+      await touch("touchStart", [10, 10]);
+      await touch("touchEnd");
+    }),
+    [[...lastCursor, LEFT], [...lastCursor, 0]],
+    `${mode}: trackpad tap left-clicks at the virtual cursor`,
+  );
+  assert.notEqual(
+    await page.evaluate(() => document.activeElement.tagName),
+    "TEXTAREA",
+    `${mode}: trackpad tap does not focus the keyboard sink`,
+  );
+
+  assert.deepEqual(
+    await mousePoints(async () => {
+      await touch("touchStart", [10, 10]);
+      await touch("touchStart", [10, 10], [50, 10]);
+      await touch("touchEnd");
+    }),
+    [[...lastCursor, RIGHT], [...lastCursor, 0]],
+    `${mode}: two-finger tap right-clicks`,
+  );
+
+  assert.deepEqual(
+    await mousePoints(async () => {
+      await touch("touchStart", [10, 10]);
+      await touch("touchStart", [10, 10], [50, 10]);
+      await touch("touchStart", [10, 10], [50, 10], [90, 10]);
+      await touch("touchEnd");
+    }),
+    [[...lastCursor, MIDDLE], [...lastCursor, 0]],
+    `${mode}: three-finger tap middle-clicks`,
+  );
+
+  const scrolled = await mice(async () => {
+    await touch("touchStart", [100, 150]);
+    await touch("touchStart", [100, 150], [140, 150]);
+    for (const y of [120, 90, 60, 30]) await touch("touchMove", [100, y], [140, y]);
+    await touch("touchEnd");
+  });
+  assert.ok(scrolled.includes(WHEEL_DOWN) && !scrolled.includes(LEFT), `${mode}: two-finger drag scrolls`);
+
+  const heldDrag = await mousePoints(async () => {
+    await touch("touchStart", [50, 50]);
+    await page.waitForTimeout(650);
+    await touch("touchMove", [80, 50]);
+    await touch("touchEnd");
+  });
+  assert.equal(heldDrag[0][2], LEFT, `${mode}: hold starts a left-button drag`);
+  assert.equal(heldDrag.at(-1)[2], 0, `${mode}: lifting ends the drag`);
+  assert.ok(heldDrag.some(([x, , mask]) => mask === LEFT && x > lastCursor[0]), `${mode}: hold-drag moves cursor`);
+
+  await page.mouse.move(40, 40);
+  await page.waitForTimeout(50);
+  assert.equal(await cursorVisible(), false, `${mode}: physical mouse hides the virtual cursor`);
+
+  await terminal(true);
+  assert.deepEqual(
+    await mice(drag),
+    [0, WHEEL_DOWN, 0, WHEEL_DOWN, 0],
+    `${mode}: terminals keep terminal touch gestures when trackpad mode is selected`,
+  );
+  await terminal(false);
+
+  await page.evaluate(() => window.session.set_touch_mode("direct"));
+  assert.deepEqual(
+    await mice(drag),
+    [LEFT, LEFT, LEFT, LEFT, LEFT, 0],
+    `${mode}: switching back to direct mode restores direct touch`,
+  );
+  assert.equal(await cursorVisible(), false, `${mode}: virtual cursor stays hidden in direct mode`);
 
   // A click ends a composition the local IME has not finished: its text is
   // typed once, before the button goes down, and a key held meanwhile stays

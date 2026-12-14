@@ -1,6 +1,9 @@
 // Types for the page-side wasm client glue in public/molcajete.js. It is
 // loaded at runtime (not bundled) so it keeps resolving `./pkg/` and
 // `./molcajete-worker.js` next to itself.
+import type {TouchMode} from './touchMode';
+
+export type {TouchMode};
 
 export type SessionStats = {
   displayWidth: number;
@@ -151,6 +154,8 @@ export interface MolcajeteSession {
   send_clipboard(text: string): void;
   /** Copy, paste and link shortcuts of terminals; other protocols get those keys as they are. */
   set_terminal_shortcuts(enabled: boolean): void;
+  /** How touch screens control the remote mouse on desktop sessions. */
+  set_touch_mode(mode: TouchMode): void;
   send_argv(name: string, value: string): void;
   start_audio_input(mimetype: string): void;
   send_audio_input(data: Uint8Array): void;
