@@ -619,17 +619,20 @@ mod tests {
         assert_eq!(client.formats[0].n_samples_per_sec, 44_100);
         assert_eq!(client.formats.len(), 2);
 
+        let training = TrainingPdu {
+            timestamp: 42,
+            data: vec![0; 16],
+        };
+        let expected_pack_size = training.pack_size();
         let replies = reply(
             channel
-                .process(&server_pdu(ServerAudioOutputPdu::Training(TrainingPdu {
-                    timestamp: 42,
-                    data: vec![0; 16],
-                })))
+                .process(&server_pdu(ServerAudioOutputPdu::Training(training)))
                 .unwrap(),
         );
         assert!(matches!(
             &replies[..],
-            [ClientAudioOutputPdu::TrainingConfirm(c)] if c.timestamp == 42 && c.pack_size == 16
+            [ClientAudioOutputPdu::TrainingConfirm(c)]
+                if c.timestamp == 42 && usize::from(c.pack_size) == expected_pack_size
         ));
 
         let samples = pcm16_bytes(&[1, -1, 2, -2]);

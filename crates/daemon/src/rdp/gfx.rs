@@ -154,6 +154,8 @@ fn version(capabilities: &CapabilitySet) -> &'static str {
         CapabilitySet::V10_5 { .. } => "10.5",
         CapabilitySet::V10_6 { .. } | CapabilitySet::V10_6Err { .. } => "10.6",
         CapabilitySet::V10_7 { .. } => "10.7",
+        CapabilitySet::V12_1 { .. } => "12.1",
+        CapabilitySet::V12_2 { .. } => "12.2",
     }
 }
 
@@ -219,6 +221,7 @@ fn cap_avc_support(cap: &CapabilitySet) -> (bool, bool) {
             let enabled = !flags.contains(CapabilitiesV107Flags::AVC_DISABLED);
             (enabled, enabled)
         }
+        CapabilitySet::V12_1 { .. } | CapabilitySet::V12_2 { .. } => (true, true),
     }
 }
 
@@ -231,6 +234,8 @@ fn supports_protocol_reset(cap: &CapabilitySet) -> bool {
             | CapabilitySet::V10_6 { .. }
             | CapabilitySet::V10_6Err { .. }
             | CapabilitySet::V10_7 { .. }
+            | CapabilitySet::V12_1 { .. }
+            | CapabilitySet::V12_2 { .. }
     )
 }
 
