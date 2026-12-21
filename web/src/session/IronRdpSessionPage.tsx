@@ -172,8 +172,11 @@ export default function IronRdpSessionPage({
     const element = document.createElement('iron-remote-desktop') as HTMLElement & {module: unknown};
     element.setAttribute('scale', 'fit');
     element.setAttribute('flexcenter', 'true');
+    element.setAttribute('writingsuggestions', 'false');
     element.className = stylex.props(styles.display).className ?? '';
     element.module = rdp.Backend;
+    const preventContextMenu = (e: Event) => e.preventDefault();
+    element.addEventListener('contextmenu', preventContextMenu);
     // Never a spinner forever: a component that does not start says so.
     const timer = setTimeout(
       () =>
@@ -196,6 +199,7 @@ export default function IronRdpSessionPage({
     frame.append(element);
     return () => {
       clearTimeout(timer);
+      element.removeEventListener('contextmenu', preventContextMenu);
       touchHandle.dispose();
       touchHandleRef.current = null;
       element.remove();

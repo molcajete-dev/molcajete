@@ -459,10 +459,14 @@ impl Inner {
             .ok_or("no document")?;
         let canvas: HtmlCanvasElement = document.create_element("canvas")?.dyn_into()?;
         canvas.set_class_name("guac-display");
+        canvas.set_attribute("writingsuggestions", "false")?;
         let style = canvas.style();
         style.set_property("display", "block")?;
         style.set_property("touch-action", "none")?;
         style.set_property("outline", "none")?;
+        style.set_property("-webkit-touch-callout", "none")?;
+        style.set_property("-webkit-user-select", "none")?;
+        style.set_property("user-select", "none")?;
 
         // Off-screen text area that receives keyboard focus and IME input.
         let sink: HtmlTextAreaElement = document.create_element("textarea")?.dyn_into()?;
@@ -470,6 +474,7 @@ impl Inner {
         for attr in ["autocapitalize", "autocomplete", "autocorrect"] {
             sink.set_attribute(attr, "off")?;
         }
+        sink.set_attribute("writingsuggestions", "false")?;
         sink.set_attribute("spellcheck", "false")?;
         sink.set_attribute("aria-label", "Remote keyboard input")?;
         let s = sink.style();
@@ -485,6 +490,9 @@ impl Inner {
             ("resize", "none"),
             ("overflow", "hidden"),
             ("pointer-events", "none"),
+            ("-webkit-touch-callout", "none"),
+            ("-webkit-user-select", "none"),
+            ("user-select", "none"),
         ] {
             s.set_property(k, v)?;
         }
@@ -730,7 +738,11 @@ impl Inner {
         self.listen::<PointerEvent>(&canvas, "pointerup", true, Inner::on_pointer)?;
         self.listen::<PointerEvent>(&canvas, "pointercancel", true, Inner::on_pointer)?;
         self.listen::<WheelEvent>(&canvas, "wheel", false, Inner::on_wheel)?;
+        let container_target: EventTarget = container.clone().into();
         self.listen::<Event>(&canvas, "contextmenu", false, |_, e| e.prevent_default())?;
+        self.listen::<Event>(&container_target, "contextmenu", false, |_, e| {
+            e.prevent_default()
+        })?;
         self.listen::<KeyboardEvent>(&sink, "keydown", false, Inner::on_key_down)?;
         self.listen::<KeyboardEvent>(&sink, "keyup", false, Inner::on_key_up)?;
         self.listen::<CompositionEvent>(

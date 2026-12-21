@@ -336,15 +336,21 @@ export class MolcajeteSession {
   async #startWorker() {
     const canvas = document.createElement("canvas");
     canvas.className = "guac-display";
-    Object.assign(canvas.style, { display: "block", touchAction: "none", outline: "none" });
+    canvas.setAttribute("writingsuggestions", "false");
+    Object.assign(canvas.style, {
+      display: "block", touchAction: "none", outline: "none",
+      webkitTouchCallout: "none", webkitUserSelect: "none", userSelect: "none",
+    });
     const sink = document.createElement("textarea");
     sink.className = "guac-input-sink";
     for (const attr of ["autocapitalize", "autocomplete", "autocorrect"]) sink.setAttribute(attr, "off");
+    sink.setAttribute("writingsuggestions", "false");
     sink.spellcheck = false;
     sink.setAttribute("aria-label", "Remote keyboard input");
     Object.assign(sink.style, {
       position: "absolute", left: "0", top: "0", width: "1px", height: "1px", opacity: "0",
       border: "0", padding: "0", resize: "none", overflow: "hidden", pointerEvents: "none",
+      webkitTouchCallout: "none", webkitUserSelect: "none", userSelect: "none",
     });
     // What the local IME is composing, drawn over the text cursor of a
     // terminal: the sink itself stays invisible.
@@ -948,6 +954,7 @@ export class MolcajeteSession {
       this.#post("wheel", e.deltaY, deltaMode);
     }, { passive: false });
     this.#listen(canvas, "contextmenu", (e) => e.preventDefault());
+    this.#listen(this.#container, "contextmenu", (e) => e.preventDefault(), { capture: true });
 
     // Keys being composed by an IME (or dead keys) are left to the browser;
     // the composed text is typed when the composition ends. With remote

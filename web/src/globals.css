@@ -32,6 +32,16 @@
   html[data-session-view='true'],
   html[data-session-view='true'] body {
     background-color: #000000;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  html[data-session-view='true'] input,
+  html[data-session-view='true'] textarea:not(.guac-input-sink) {
+    -webkit-touch-callout: default;
+    -webkit-user-select: text;
+    user-select: text;
   }
 
   .standalone-status-bar {
