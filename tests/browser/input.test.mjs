@@ -905,6 +905,38 @@ for (const mode of ["worker", "main"]) {
   assert.equal((await preedit()).shown, false, `${mode}: remote composition shows nothing`);
   await remote(false);
 
+  // iPadOS WebKit edit menu suppression: Writing Tools disabled, selection
+  // disabled, and `contextmenu` prevented on canvas, input sink, and container.
+  const editMenuChecks = await page.evaluate(() => {
+    const canvas = document.querySelector(".guac-display");
+    const inputSink = document.querySelector(".guac-input-sink");
+    const container = canvas.parentElement;
+    const cancelMenu = (el) =>
+      !el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    return {
+      canvasWritingSuggestions: canvas.getAttribute("writingsuggestions"),
+      sinkWritingSuggestions: inputSink.getAttribute("writingsuggestions"),
+      canvasUserSelect: canvas.style.userSelect,
+      sinkUserSelect: inputSink.style.userSelect,
+      canvasPrevented: cancelMenu(canvas),
+      sinkPrevented: cancelMenu(inputSink),
+      containerPrevented: cancelMenu(container),
+    };
+  });
+  assert.deepEqual(
+    editMenuChecks,
+    {
+      canvasWritingSuggestions: "false",
+      sinkWritingSuggestions: "false",
+      canvasUserSelect: "none",
+      sinkUserSelect: "none",
+      canvasPrevented: true,
+      sinkPrevented: true,
+      containerPrevented: true,
+    },
+    `${mode}: suppresses iPadOS edit menu attributes, selection, and contextmenu`,
+  );
+
   console.log(`ok - ${mode} mode`);
   await page.close();
 }
