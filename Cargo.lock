@@ -3157,7 +3157,7 @@ dependencies = [
 
 [[package]]
 name = "molcajete-client"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "base64 0.22.1",
  "bytemuck",
@@ -3175,7 +3175,7 @@ dependencies = [
 
 [[package]]
 name = "molcajete-daemon"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "ab_glyph",
  "alacritty_terminal",
@@ -3230,7 +3230,7 @@ dependencies = [
 
 [[package]]
 name = "molcajete-gateway"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3279,7 +3279,7 @@ dependencies = [
 
 [[package]]
 name = "molcajete-protocol"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "ruzstd",
  "thiserror 2.0.21",
@@ -3287,7 +3287,7 @@ dependencies = [
 
 [[package]]
 name = "molcajete-telemetry"
-version = "0.3.7"
+version = "0.3.8"
 dependencies = [
  "anyhow",
  "axum",
