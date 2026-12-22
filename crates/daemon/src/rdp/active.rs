@@ -90,6 +90,20 @@ struct PendingResize {
     due: tokio::time::Instant,
 }
 
+impl PendingResize {
+    /// What is left to do once the page is hidden: a new scale at the
+    /// `current` size, or nothing. iPadOS lays a page out for its app
+    /// switcher just before it hides it, and the client sends the size it
+    /// has once it is visible again. It does not send the scale again.
+    fn without_size(self, current: (u32, u32), rescales: bool) -> Option<Self> {
+        rescales.then_some(Self {
+            width: current.0,
+            height: current.1,
+            due: self.due,
+        })
+    }
+}
+
 pub struct Session<'a> {
     settings: &'a Settings,
     writer: &'a mut GuacWriter,
@@ -889,6 +903,9 @@ impl<'a> Session<'a> {
         }
         self.page_hidden = !visible;
         debug!(visible, "client page visibility");
+        if !visible {
+            self.drop_pending_size();
+        }
         if visible
             && self.passthrough_active
             && self.recovery.page_shown() == recovery::Action::Restart
@@ -1671,6 +1688,23 @@ impl<'a> Session<'a> {
             height,
             due: tokio::time::Instant::now() + RESIZE_DELAY,
         });
+    }
+
+    /// Forgets a size that was not applied yet when the page was hidden.
+    fn drop_pending_size(&mut self) {
+        let Some(pending) = self.resize.take() else {
+            return;
+        };
+        let current = self.current_size();
+        if (pending.width, pending.height) != current {
+            info!(
+                width = pending.width,
+                height = pending.height,
+                "page hidden; dropping its pending size"
+            );
+        }
+        let rescales = settings::desktop_scale_factor(self.dpi) != self.scale;
+        self.resize = pending.without_size(current, rescales);
     }
 
     /// Sends a pending size or scale change over the Display Control channel.
