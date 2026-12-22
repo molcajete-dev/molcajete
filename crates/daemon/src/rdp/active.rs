@@ -1903,6 +1903,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_hidden_page_leaves_only_a_pending_scale() {
+        let due = tokio::time::Instant::now();
+        let pending = || PendingResize {
+            width: 2048,
+            height: 2562,
+            due,
+        };
+        assert!(pending().without_size((2732, 1878), false).is_none());
+        let left = pending()
+            .without_size((2732, 1878), true)
+            .expect("the scale is still to be applied");
+        assert_eq!((left.width, left.height, left.due), (2732, 1878, due));
+    }
+
     /// A fast-path update PDU holding one Frame Marker surface command.
     fn frame_marker(end: bool, frame_id: u32) -> Vec<u8> {
         // Surface command: cmdType (frame marker), frameAction, frameId.
