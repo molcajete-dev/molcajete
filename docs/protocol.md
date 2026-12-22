@@ -26,6 +26,7 @@ molcajete speaks the standard Apache Guacamole protocol (`VERSION_1_0_0` through
 | **EGFX H.264 passthrough** | `video/x-molcajete-egfx-h264-v1` in handshake `video` | Client, gateway, `molcajeted` | Server-side EGFX decode into images/video |
 | **Apply-time reports** | `sync,<ts>,<frames>,apply-us;` | Client, `molcajeted` | Pacing by smoothed `sync` RTT |
 | **Refresh request** | `7.refresh;` (client → server) | Client, `molcajeted` | Ignored by stock `guacd` |
+| **Page visibility** | `page-visible,<0\|1>;` (client → server) | Client, `molcajeted` | Ignored by stock `guacd` |
 | **Session resume** | `molcajete-resume` arg (before `molcajete-binary`); `ready,<id>,resumed`; `resume-timeout` | Gateway, `molcajeted` | Session ends when tunnel closes |
 | **RDP relay** | `select,rdp-relay` with `relay-username`/`relay-password` | Gateway, `molcajeted` | Stock `guacd` rejects with `UNSUPPORTED` |
 | **Display control & terminal hints** | `display-control`, `video-mode`, `link`, `selection`, `text-cursor`, `param.*` | Client, gateway, `molcajeted` | Ignored; menu changes take effect on next connect |
@@ -116,6 +117,7 @@ The gateway always strips `video/x-molcajete-egfx-h264-v1` during handshake when
 
 - **Apply-time reports (`apply_time`)**: `molcajeted` appends `apply-us` as the 3rd argument of `sync` (`sync,<ts>,<frames>,apply-us;`). `molcajete-client` replies with `sync,<ts>,<frames>,<microseconds>;` (clamped at `60 s`) measuring decode + draw time excluding queueing behind earlier frames. Stock clients ignore the extra argument.
 - **Refresh (`refresh`)**: `7.refresh;` (client → server, no args) asks `molcajeted` to resend the full display and cursor after a WebGL context restore without reconnecting the tunnel.
+- **Page visibility (`page_visible`)**: `12.page-visible,1.<0|1>;` (client → server) says that the client's page was hidden or is visible again. A client counts as visible until it says otherwise; one that connects while hidden sends `0` once connected. For an RDP client that may use EGFX passthrough, `molcajeted` has the server stop sending graphics while the page is hidden and nobody has joined. An `ack` with an error status for the passthrough stream makes `molcajeted` start the stream again after a protocol reset, once the page is visible; the third failure of a visible page within 60 s ends passthrough until a client attaches again.
 - **Session resume (`resume`)**: `molcajete-resume` (handshake arg before `molcajete-binary`) carries a stateless HMAC-SHA256 resume key from the gateway; `molcajeted` responds with `ready,<id>,resumed;` when reattaching to a held session. `resume-timeout` overrides the daemon grace period per connection.
 - **RDP relay (`rdp-relay`)**: `select,rdp-relay` asks `molcajeted` for an RDCleanPath/TLS/CredSSP proxy for IronRDP's web client, using `relay-username` and `relay-password` as one-time browser credentials while authenticating upstream with stored credentials.
 - **Session control & file hints (`ServerInstruction`)**:
