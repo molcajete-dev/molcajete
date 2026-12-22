@@ -41,9 +41,42 @@ async fn apply_runtime(config: &DaemonConfig) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+#[cfg(windows)]
+const SERVICE: molcajete_service::ServiceSpec = molcajete_service::ServiceSpec {
+    name: "molcajeted",
+    display_name: "molcajete daemon",
+    description: "Remote desktop proxy daemon for molcajete-gateway (RDP, VNC, SSH)",
+    executable: "molcajeted.exe",
+    config_file: "molcajeted.toml",
+    default_config: "# Configuration of the molcajeted service; see docs/configuration.md.\n\
+                     bind_host = \"127.0.0.1\"\nbind_port = 4822\n",
+    configured_ffmpeg: Some(|path| {
+        let (file, _) = FileConfig::load_optional(Some(path), path)?;
+        Ok(file.ffmpeg)
+    }),
+};
+
+fn main() -> anyhow::Result<()> {
     let cli = DaemonCli::parse();
+    let runtime = || {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+    };
+    #[cfg(windows)]
+    if let Some(molcajete_daemon::config::Command::Service(args)) = cli.command.clone() {
+        return molcajete_service::execute(&SERVICE, &args, move || {
+            let runtime = runtime()?;
+            let result = runtime.block_on(serve(cli));
+            // Blocking tasks must not hold up the stop.
+            runtime.shutdown_background();
+            result
+        });
+    }
+    runtime()?.block_on(serve(cli))
+}
+
+async fn serve(cli: DaemonCli) -> anyhow::Result<()> {
     let (startup_config, loaded_from) = load_config(&cli)?;
 
     molcajete_telemetry::init_logging(startup_config.telemetry.log_format, "info,pprof=warn");
@@ -67,6 +100,7 @@ async fn main() -> anyhow::Result<()> {
         resume_max_detached = startup_config.resume_max_detached,
         "molcajeted listening"
     );
+    molcajete_service::ready();
 
     let mut reload = molcajete_telemetry::reload_signal();
     let reload_cli = cli.clone();

@@ -1,0 +1,18 @@
+[package]
+name = "molcajete-service"
+description = "Runs the molcajete gateway and daemon as Windows services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+
+[target.'cfg(windows)'.dependencies]
+molcajete-telemetry.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+clap = { version = "4", features = ["derive"] }
+windows-service = "0.8.1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }

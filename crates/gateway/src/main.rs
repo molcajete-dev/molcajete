@@ -129,7 +129,22 @@ enum Command {
     /// `[secrets] previous_key_files` / `previous_keys`, which can be
     /// removed afterwards.
     RotateKey,
+    /// Installs and controls the gateway as a Windows service.
+    #[cfg(windows)]
+    Service(molcajete_service::ServiceArgs),
 }
+
+#[cfg(windows)]
+const SERVICE: molcajete_service::ServiceSpec = molcajete_service::ServiceSpec {
+    name: "molcajete-gateway",
+    display_name: "molcajete gateway",
+    description: "Web gateway for remote desktops (RDP, VNC, SSH) in the browser",
+    executable: "molcajete-gateway.exe",
+    config_file: "gateway.toml",
+    default_config: "# Configuration of the molcajete-gateway service; see docs/configuration.md.\n\
+                     [server]\nlisten = \"127.0.0.1:8080\"\n",
+    configured_ffmpeg: None,
+};
 
 /// Configuration-derived runtime state swapped atomically on reload.
 pub struct Runtime {
@@ -694,9 +709,27 @@ async fn reload_runtime(
     Ok(restart_required)
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    let runtime = || {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+    };
+    #[cfg(windows)]
+    if let Some(Command::Service(args)) = cli.command.clone() {
+        return molcajete_service::execute(&SERVICE, &args, move || {
+            let runtime = runtime()?;
+            let result = runtime.block_on(serve(cli));
+            // Blocking tasks must not hold up the stop.
+            runtime.shutdown_background();
+            result
+        });
+    }
+    runtime()?.block_on(serve(cli))
+}
+
+async fn serve(cli: Cli) -> anyhow::Result<()> {
     let (config, loaded_from, startup_telemetry, client_reports) =
         load_config_with_overrides(&cli)?;
 
@@ -863,6 +896,7 @@ async fn main() -> anyhow::Result<()> {
 
     let listener = tokio::net::TcpListener::bind(listen).await?;
     info!(%listen, "gateway listening");
+    molcajete_service::ready();
 
     axum::serve(
         listener,

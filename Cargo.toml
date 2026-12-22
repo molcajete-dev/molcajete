@@ -6,6 +6,7 @@ members = [
     "crates/gateway",
     "crates/daemon",
     "crates/telemetry",
+    "crates/service",
 ]
 # Fuzz targets: built with nightly `cargo fuzz` only.
 exclude = ["fuzz"]
@@ -20,6 +21,7 @@ rust-version = "1.94"
 [workspace.dependencies]
 molcajete-protocol = { path = "crates/protocol" }
 molcajete-telemetry = { path = "crates/telemetry" }
+molcajete-service = { path = "crates/service" }
 
 anyhow = "1"
 base64 = "0.22"
