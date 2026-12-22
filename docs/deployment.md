@@ -144,7 +144,7 @@ Every packaged install keeps configuration in a user-owned location that survive
 | Configuration files | Scoop: `$(scoop prefix molcajete)\persist\molcajete\config\{molcajeted,gateway}.toml` (via `persist`). Release `.zip` / service: next to `run-{molcajeted,gateway}.ps1` or `%ProgramData%\molcajete\{molcajeted,gateway}.toml` |
 | Data directory | Scoop: `$(scoop prefix molcajete)\persist\molcajete\data\`. Standalone / service: `[server] data_dir` in `gateway.toml` |
 | Wrapper scripts | `run-molcajeted.ps1` and `run-gateway.ps1` discover the config file automatically and only override keys passed as explicit script parameters |
-| Live reload / restart | Press `Ctrl+Break` in an interactive console to reload runtime settings in place; under WinSW, NSSM, or Task Scheduler, restart the service |
+| Live reload / restart | Press `Ctrl+Break` in an interactive console to reload runtime settings in place; as a Windows service, run `molcajeted service reload` / `molcajete-gateway service reload` |
 
 #### Live reload scope (`SIGHUP` / `Ctrl+Break`)
 
@@ -215,7 +215,39 @@ Running `molcajeted` natively on Windows gives `ffmpeg` access to GPU hardware e
    cargo build --release --target x86_64-pc-windows-gnu -p molcajete-gateway -p molcajete-daemon
    ```
 2. Edit `molcajeted.toml` / `gateway.toml` (under Scoop's persisted `config\` directory, next to the scripts, or under `%ProgramData%\molcajete\`) and start via `run-molcajeted.ps1` / `run-gateway.ps1`, or ensure a hardware-enabled `ffmpeg` is in `PATH`.
-3. Run under a service wrapper (WinSW, NSSM) or Task Scheduler pointing at `--config C:\ProgramData\molcajete\molcajeted.toml` (and `gateway.toml`). Both binaries exit cleanly on `Ctrl+C` and reload runtime settings on `Ctrl+Break` in a console.
+3. To run at boot, install the binaries as [Windows services](#windows-services). In a console, both exit cleanly on `Ctrl+C` and reload runtime settings on `Ctrl+Break`.
+
+#### Windows services
+
+Both binaries install themselves as services, without a wrapper such as NSSM or WinSW. Run these from an elevated terminal:
+
+```powershell
+molcajeted service install --config .\molcajeted.toml
+molcajete-gateway service install --config .\gateway.toml
+```
+
+| Command | What it does |
+| --- | --- |
+| `service install` | Installs or updates the service from this executable, then starts it |
+| `service start`, `stop`, `status` | Controls the service. A stop takes at most about 10 s, also with open connections |
+| `service reload` | Applies the [live-reloadable settings](#live-reload-scope-sighup--ctrlbreak) without ending sessions |
+| `service uninstall` | Removes the service and its executables; keeps configuration, data and logs |
+
+| What | Where |
+| --- | --- |
+| Executables | `%ProgramFiles%\molcajete\<service>\`, copied by `install` |
+| Configuration | `%ProgramData%\molcajete\<service>\molcajeted.toml` or `gateway.toml` |
+| Working directory | `%ProgramData%\molcajete\<service>\data\`; relative paths in the configuration, and the gateway's default `data_dir`, are below it |
+| Logs | `%ProgramData%\molcajete\<service>\logs\`, one file a day, 14 kept. The gateway's initial admin password is here |
+
+- **Account**: each service runs as its own virtual account, `NT SERVICE\<service>`, not as `LocalSystem`. It can write only its data and logs. Grant it access to any other path in the configuration, such as `drive-path`: `icacls D:\drives /grant "NT SERVICE\molcajeted:(OI)(CI)M"`. It cannot read a user's profile.
+- **ffmpeg**: `molcajeted service install` copies the configured `ffmpeg`, or the one in `PATH`, next to the service, so that no user-writable program runs as the service. `--ffmpeg <path>` uses an existing one in place; repeat it on every update.
+- **Updates**: `scoop update` does not change the installed service. Run `service install` again from the new version; it keeps the configuration and dependencies, and copies ffmpeg again.
+- **Configuration**: `--config` copies the file and keeps the previous one as `.bak`. Without it, the configuration already in place stays in use.
+- **Start order**: `--depends-on Tailscale` starts the service after Tailscale, for a Tailscale bind address. After a failed start, Windows tries again after 5, 30 and then every 60 seconds.
+- **Several instances**: `service --name <name> install` installs another one under its own name and directories.
+- **From NSSM or WinSW**: remove the old service first, then install with its configuration. For the gateway, stop it and copy its data directory, including `secret.key`, to the new one before starting to use it.
+- **Firewall**: `install` adds no rule; allow the port yourself if other hosts connect.
 
 Windows differences:
 - **Drive folders** (`drive-path`) must reside on a local drive letter (`C:\ProgramData\molcajete\drives\<connection>`); UNC network shares (`\\server\share`) are rejected, symlinks/junctions are blocked, and `create-drive-path` inherits parent ACLs (restrict the parent directory ACL to the service user).

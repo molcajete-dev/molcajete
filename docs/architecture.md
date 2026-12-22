@@ -25,6 +25,7 @@ Workspace layout:
 | `crates/gateway` | `molcajete-gateway` | `axum` server: UI hosting, JSON API, auth (local, TOTP, WebAuthn, OIDC, LDAP, `header_auth`, tokens, tickets), RBAC, multi-DB sqlx layer, WebSocket ↔ daemon relay, recording, audit, history. |
 | `crates/daemon` | `molcajete-daemon` (`molcajeted`) | `tokio` Guacamole daemon: VNC (custom RFB), SSH (`alacritty_terminal` + `russh` + SFTP), RDP (`IronRDP` + EGFX + passthrough + `MS-RDPEAI` mic + `MS-RDPECAM` camera + `rdp-relay`), shared display pipeline, video encoders, jump hosts, resume, sharing. |
 | `crates/telemetry` | `molcajete-telemetry` | Shared `tracing` JSON/text logging, Prometheus metrics recorder & bucket definitions, and Unix `pprof` CPU profiling server. |
+| `crates/service` | `molcajete-service` | The `service` subcommand that installs and controls the binaries as Windows services, and their connection to the service control manager. |
 | `web/` | React + Astryx UI | Management UI, session pages, `molcajete.js` / `molcajete-worker.js` / `molcajete-player.js` / `molcajete-files.js`, and vendored IronRDP web client. |
 | `tests/browser/` | Chromium test suite | Headless Chromium pixel, input, cursor, binary, audio, playback, context-loss, video, EGFX, E2E, and benchmark suites. |
 | `fuzz/` | `molcajete-fuzz` | 7 libFuzzer targets for untrusted parsers and protocol decoders. |

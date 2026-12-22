@@ -95,7 +95,7 @@ docker compose -f compose.yml logs gateway | grep password
   scoop bucket add molcajete https://github.com/molcajete-dev/scoop-bucket
   scoop install molcajete
   ```
-  Scoop persists `molcajeted.toml` and `gateway.toml` across upgrades (`run-molcajeted.ps1` and `run-gateway.ps1` are also included in `molcajete-v*-x86_64-pc-windows-msvc.zip` on [GitHub Releases](https://github.com/molcajete-dev/molcajete/releases)).
+  Scoop persists `molcajeted.toml` and `gateway.toml` across upgrades (`run-molcajeted.ps1` and `run-gateway.ps1` are also included in `molcajete-v*-x86_64-pc-windows-msvc.zip` on [GitHub Releases](https://github.com/molcajete-dev/molcajete/releases)). To run at boot, use `molcajeted service install` and `molcajete-gateway service install`; see [Windows services](docs/deployment.md#windows-services).
 - **Linux (`x86_64` / `aarch64`)**: install via Homebrew on Linux or download the `.tar.gz` archive from [GitHub Releases](https://github.com/molcajete-dev/molcajete/releases) (includes `systemd/` units reading `/etc/molcajete/`).
 
 `molcajete-gateway` ships with the web UI embedded and starts with built-in defaults when `gateway.toml` is absent, logging the generated `admin` password on first run.
