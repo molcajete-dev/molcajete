@@ -599,8 +599,9 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
       () => setMenuOpen(false),
       () => showToast({body: t('session.menu.captureKeyboardFailedToast'), type: 'error'}),
     );
-  const hasKeyBar = wantsKeyBar && isConnected;
-  const tracksKeyboard = hasKeyBar || (isCoarsePointer && isConnected && !restrictions.readOnly);
+  // The bar keeps its place while there is no connection: the size a connect
+  // asks for is measured then, and has to be the one the display has after it.
+  const tracksKeyboard = isConnected && (wantsKeyBar || (isCoarsePointer && !restrictions.readOnly));
   const visibleFrame = useVisibleFrame(tracksKeyboard);
   const keyboardOpen = useKeyboardOpen(tracksKeyboard, isCoarsePointer, () => {
     const active = document.activeElement;
@@ -671,8 +672,9 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
           visibleFrame && styles.visible(visibleFrame.top, visibleFrame.height),
         )}>
         <div ref={displayRef} {...stylex.props(styles.display, terminal && styles.terminalDisplay)} />
-        {hasKeyBar && (
+        {wantsKeyBar && (
           <SessionKeyBar
+            isInert={!isConnected}
             mode={terminal ? 'terminal' : 'desktop'}
             modifiers={session.modifiers}
             onHold={(name, hold) => client()?.hold_modifier(name, hold)}
@@ -696,7 +698,7 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
       )}
       {status.kind === 'connected' && session.isUnstable && <UnstableNotice />}
       {showStats && session.stats && <StatsPanel stats={session.stats} mode={mode ?? '?'} />}
-      {isConnected && terminal && session.link && !hasKeyBar && <LinkStatus url={session.link} />}
+      {isConnected && terminal && session.link && !wantsKeyBar && <LinkStatus url={session.link} />}
       {isConnected && session.isAudioBlocked && <AudioHint />}
       <CornerBadges>
         {isConnected && restrictions.readOnly && <ReadOnlyBadge />}
@@ -719,7 +721,7 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
       )}
 
       {/* The key bar has the menu button itself. */}
-      {isConnected && !hasKeyBar && (
+      {isConnected && !wantsKeyBar && (
         <SessionMenuButton
           onOpen={() => setMenuOpen(true)}
           isKeyboardOpen={keyboardOpen}
@@ -730,7 +732,7 @@ export default function SessionPage({connectionId, ticket, connection, onSwitchC
       )}
       {isConnected && isGuideDue && !session.required && !isMenuOpen && (
         <SessionGuide
-          terminal={terminal ? {hasLinks: hasLinks(protocol), isTouch: hasKeyBar} : null}
+          terminal={terminal ? {hasLinks: hasLinks(protocol), isTouch: wantsKeyBar} : null}
           isTrackpad={!terminal && isCoarsePointer && effectiveTouchMode === 'trackpad'}
           canCaptureKeyboard={canCaptureKeyboard}
           onDismiss={dismissGuide}
