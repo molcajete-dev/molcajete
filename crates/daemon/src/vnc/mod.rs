@@ -309,7 +309,7 @@ async fn run_session(
                         let h = height.min(u16::MAX as u32) as u16;
                         let _ = rfb_writer.set_desktop_size(w, h).await?;
                     }
-                    Some(ClientEvent::Ack { stream, status }) => {
+                    Some(ClientEvent::Ack { stream, status, .. }) => {
                         display.stream_ack(stream, status, writer.buffer());
                     }
                     Some(ClientEvent::Sync { timestamp, received }) => {

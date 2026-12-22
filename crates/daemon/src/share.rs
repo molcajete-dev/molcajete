@@ -717,7 +717,7 @@ impl User<'_> {
             ) => {
                 display.ack(timestamp, received);
             }
-            (Some(ClientEvent::Ack { stream, status }), Some(display)) => {
+            (Some(ClientEvent::Ack { stream, status, .. }), Some(display)) => {
                 display.stream_ack(stream, status, writer.buffer());
             }
             (Some(ClientEvent::Mouse { .. } | ClientEvent::Key { .. }), _) if !self.read_only => {

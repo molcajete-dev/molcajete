@@ -144,8 +144,9 @@ impl VideoStream {
             // Tell the server, which falls back to images. Deferred: closing
             // the stream drops this closure.
             let weak = error_weak.clone();
+            let reason = crate::scope::describe_error(&err);
             wasm_bindgen_futures::spawn_local(async move {
-                with_inner(&weak, |inner| inner.video_failed(stream));
+                with_inner(&weak, |inner| inner.video_failed(stream, &reason));
             });
         });
 

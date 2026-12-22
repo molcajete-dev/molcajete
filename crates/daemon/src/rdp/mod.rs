@@ -25,6 +25,7 @@ mod keyboard;
 mod mouse;
 mod pacing;
 mod rdpdr_channel;
+mod recovery;
 pub mod relay;
 mod settings;
 mod slow_path;

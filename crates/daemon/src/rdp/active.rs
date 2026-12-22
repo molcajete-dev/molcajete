@@ -47,6 +47,7 @@ use super::keyboard::Keyboard;
 use super::mouse::Mouse;
 use super::pacing::FramePacer;
 use super::rdpdr_channel::RdpdrChannel;
+use super::recovery::{self, Recovery};
 use super::settings::{self, ResizeMethod, Settings};
 use super::slow_path;
 use crate::display::{Display, ImageFormats, Pacing, VIDEO_MODE, VideoMode};
@@ -147,6 +148,11 @@ pub struct Session<'a> {
     passthrough_metrics: PassthroughMetrics,
     /// Where a return from server-side decoding to passthrough stands.
     passthrough_return: PassthroughReturn,
+    /// What becomes of a passthrough stream the client could not decode.
+    recovery: Recovery,
+    /// Whether the client's page is hidden
+    /// ([`molcajete_protocol::page_visible`]).
+    page_hidden: bool,
     /// Whether `EGFX_STREAM` has been opened toward the attached client.
     egfx_stream_open: bool,
     /// Completed passthrough `FrameAcknowledge` replies held back while
@@ -193,6 +199,11 @@ impl PassthroughMetrics {
     fn frame(&self, bytes: usize) {
         self.frames.increment(1);
         self.bytes.increment(bytes as u64);
+    }
+
+    /// The client gets a new stream after its decoder failed.
+    fn restart() {
+        metrics::counter!("molcajeted_egfx_passthrough_restarts_total").increment(1);
     }
 
     /// A switch `to` server-side decoding or back to passthrough.
@@ -320,6 +331,8 @@ impl<'a> Session<'a> {
             passthrough_active: false,
             passthrough_metrics: PassthroughMetrics::new(),
             passthrough_return: PassthroughReturn::Idle,
+            recovery: Recovery::new(),
+            page_hidden: false,
             egfx_stream_open: false,
             held_gfx_acks: VecDeque::new(),
             sidecar_active: false,
@@ -831,7 +844,62 @@ impl<'a> Session<'a> {
         info!("stopped decoding EGFX on the side, no user is joined any more");
     }
 
+    /// The client's decoder failed, and the client dropped the stream.
+    async fn egfx_stream_failed(&mut self, status: Status, message: &str) -> anyhow::Result<()> {
+        if !self.passthrough_active {
+            return Ok(());
+        }
+        let action = self.recovery.failed(Instant::now(), !self.page_hidden);
+        warn!(
+            status = status.code(),
+            reason = message,
+            page_hidden = self.page_hidden,
+            ?action,
+            "client could not decode the EGFX passthrough stream"
+        );
+        // The client has no such stream any more: no `end` for it.
+        self.egfx_stream_open = false;
+        match action {
+            recovery::Action::Restart => self.restart_passthrough(),
+            recovery::Action::Wait => {}
+            recovery::Action::GiveUp => {
+                self.fallback_passthrough_to_server_decode(true, "client rejected stream")
+                    .await?;
+                return Ok(());
+            }
+        }
+        // Nothing waits for a client that draws no frames.
+        self.drain_held_gfx_acks(true).await
+    }
+
+    /// Has the server send the desktop from the start, for a new stream:
+    /// the channel answers with `Active`, or with `ServerDecode` when it
+    /// cannot be reset.
+    fn restart_passthrough(&mut self) {
+        PassthroughMetrics::restart();
+        if let Some(mut channel) = self.stage.get_dvc_mut::<GraphicsChannel>() {
+            channel.processor_mut().request_protocol_reset();
+        }
+    }
+
+    /// The client's page was hidden or is visible again.
+    async fn page_visible(&mut self, visible: bool) -> anyhow::Result<()> {
+        if self.page_hidden != visible {
+            return Ok(());
+        }
+        self.page_hidden = !visible;
+        debug!(visible, "client page visibility");
+        if visible
+            && self.passthrough_active
+            && self.recovery.page_shown() == recovery::Action::Restart
+        {
+            self.restart_passthrough();
+        }
+        self.update_display_suppression().await
+    }
+
     fn leave_passthrough(&mut self) {
+        self.recovery.settled();
         self.close_egfx_stream();
         self.sidecar_active = false;
         if self.passthrough_active {
@@ -934,6 +1002,7 @@ impl<'a> Session<'a> {
                     }
                     PassthroughTransition::Active => {
                         self.passthrough_return = PassthroughReturn::Idle;
+                        self.recovery.settled();
                         if !self.passthrough_enabled.load(Ordering::Acquire) {
                             self.set_passthrough_active(true);
                             self.fallback_passthrough_to_server_decode(
@@ -961,6 +1030,12 @@ impl<'a> Session<'a> {
                                 "server_decode",
                                 fallback_reason_label("viewer joined"),
                             );
+                        } else if self.recovery.is_pending() {
+                            // No protocol reset: no new stream either.
+                            PassthroughMetrics::switch(
+                                "server_decode",
+                                fallback_reason_label("client rejected stream"),
+                            );
                         }
                         self.leave_passthrough();
                         self.drain_held_gfx_acks(true).await?;
@@ -972,7 +1047,10 @@ impl<'a> Session<'a> {
             }
             if !decoded.passthrough.is_empty() || !decoded.frame_acks.is_empty() {
                 self.sync_viewer_sidecar().await?;
-                if !self.passthrough_active || self.display.is_detached() {
+                if !self.passthrough_active
+                    || self.display.is_detached()
+                    || self.recovery.is_pending()
+                {
                     self.send_dvc_messages(decoded.channel_id, decoded.frame_acks)
                         .await?;
                 } else {
@@ -1250,21 +1328,17 @@ impl<'a> Session<'a> {
                 }
                 self.pump_media().await?;
             }
-            ClientEvent::Ack { stream, status } => {
+            ClientEvent::Ack {
+                stream,
+                status,
+                message,
+            } => {
                 let audio = self.audio.as_mut().is_some_and(|a| a.ack(stream, status));
                 let file = !audio && self.files.as_mut().is_some_and(|f| f.ack(stream, status));
                 if !audio && !file {
                     if stream == EGFX_STREAM {
                         if status.is_error() {
-                            warn!(
-                                status = status.code(),
-                                "client rejected EGFX passthrough stream; falling back to server decode"
-                            );
-                            self.fallback_passthrough_to_server_decode(
-                                true,
-                                "client rejected stream",
-                            )
-                            .await?;
+                            self.egfx_stream_failed(status, &message).await?;
                         }
                     } else {
                         self.display
@@ -1272,6 +1346,7 @@ impl<'a> Session<'a> {
                     }
                 }
             }
+            ClientEvent::PageVisible(visible) => self.page_visible(visible).await?,
             ClientEvent::Refresh => {
                 if self.passthrough_active {
                     self.close_egfx_stream();
@@ -1308,6 +1383,8 @@ impl<'a> Session<'a> {
             self.send_input(events).await?;
         }
         self.egfx_stream_open = false;
+        self.recovery = Recovery::new();
+        self.page_hidden = false;
         self.drain_held_gfx_acks(true).await?;
         self.display.detach();
         self.update_display_suppression().await?;
@@ -1329,15 +1406,20 @@ impl<'a> Session<'a> {
     }
 
     /// Asks the server to stop sending graphics while nobody looks at the
-    /// desktop (no client attached and no user joined), and to send them
-    /// again once somebody does. A held session would otherwise decode
-    /// every frame of a changing desktop, the graphics pipeline's
-    /// included, for nobody. The server repaints the whole desktop when
-    /// updates are allowed again, which replaces what changed meanwhile.
-    /// A server that does not support it keeps sending, and the display
-    /// keeps its framebuffer current.
+    /// desktop (no client attached or its page hidden, and no user joined),
+    /// and to send them again once somebody does. A held session would
+    /// otherwise decode every frame of a changing desktop, the graphics
+    /// pipeline's included, for nobody. The server repaints the whole desktop
+    /// when updates are allowed again, which replaces what changed
+    /// meanwhile. A server that does not support it keeps sending, and the
+    /// display keeps its framebuffer current.
     async fn update_display_suppression(&mut self) -> anyhow::Result<()> {
-        let suppress = self.display.is_detached() && !self.display.has_viewers();
+        // A hidden page counts only for a client that may use passthrough.
+        // The gateway takes that away from a session it records from the
+        // start, and the recording goes on while the page is hidden.
+        let unseen = self.display.is_detached()
+            || (self.page_hidden && self.passthrough_enabled.load(Ordering::Acquire));
+        let suppress = unseen && !self.display.has_viewers();
         if !self.suppress_output_support || suppress == self.updates_suppressed {
             return Ok(());
         }
@@ -1367,6 +1449,9 @@ impl<'a> Session<'a> {
         // it comes back when the last of them has left.
         self.passthrough_enabled.store(eligible, Ordering::Release);
         self.passthrough_return = PassthroughReturn::Idle;
+        // A client that takes the session over starts afresh as well.
+        self.recovery = Recovery::new();
+        self.page_hidden = false;
         self.egfx_stream_open = false;
         if self.passthrough_active {
             if eligible {

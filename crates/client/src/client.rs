@@ -12,7 +12,9 @@ use std::rc::{Rc, Weak};
 
 use base64::Engine;
 use molcajete_protocol::server::ServerInstruction as S;
-use molcajete_protocol::{InstructionBuilder, MouseButtons, Parser, Status, apply_time, refresh};
+use molcajete_protocol::{
+    InstructionBuilder, MouseButtons, Parser, Status, apply_time, page_visible, refresh,
+};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::{Clamped, JsCast};
 use web_sys::{
@@ -298,6 +300,7 @@ pub struct Inner {
     cursor_density: f64,
     auto_resize: bool,
     pending_resize: Option<(u32, u32)>,
+    page_visible: bool,
     /// Draw to the canvas as soon as something changed instead of in the
     /// next animation frame (see [`Inner::set_early_composite`]).
     early_composite: bool,
@@ -592,6 +595,7 @@ impl Inner {
                 cursor_density: 1.0,
                 auto_resize: true,
                 pending_resize: None,
+                page_visible: true,
                 early_composite: false,
                 raf_pending: false,
                 raf_id: None,
@@ -1699,7 +1703,7 @@ impl Inner {
                         self.streams.remove(&stream);
                         self.display
                             .enqueue(Op::Egfx(crate::egfx::EgfxDisplayOp::Reset));
-                        self.send_ack(stream, "EGFX decoding failed", Status::CLIENT_BAD_TYPE);
+                        self.send_ack(stream, &err, Status::CLIENT_BAD_TYPE);
                     }
                 }
             }
@@ -1994,7 +1998,7 @@ impl Inner {
     }
 
     /// Closes a video stream whose decoder failed and tells the server.
-    pub(crate) fn video_failed(&mut self, stream: i32) {
+    pub(crate) fn video_failed(&mut self, stream: i32, reason: &str) {
         if matches!(
             self.streams.get(&stream),
             Some(InStream::Video(_) | InStream::Egfx(_))
@@ -2003,12 +2007,15 @@ impl Inner {
                 self.display
                     .enqueue(Op::Egfx(crate::egfx::EgfxDisplayOp::Reset));
             }
-            self.send_ack(stream, "Video decoding failed", Status::CLIENT_BAD_TYPE);
+            self.send_ack(stream, reason, Status::CLIENT_BAD_TYPE);
         }
     }
 
     pub fn set_page_visible(&mut self, visible: bool) {
         self.display.set_page_visible(visible);
+        if std::mem::replace(&mut self.page_visible, visible) != visible && self.is_connected() {
+            self.send(&page_visible::instruction(visible));
+        }
     }
 
     /// Lets the page play audio for a client that cannot (worker mode).
@@ -2809,6 +2816,10 @@ impl Inner {
                     }
                     if self.state == State::Waiting {
                         self.set_state(State::Connected);
+                        if !self.page_visible {
+                            // The server takes a new client for a visible one.
+                            self.send(&page_visible::instruction(false));
+                        }
                         self.focus();
                     }
                 }
