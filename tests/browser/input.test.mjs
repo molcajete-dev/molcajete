@@ -589,6 +589,9 @@ for (const mode of ["worker", "main"]) {
   // without sending a redundant `size` if the container returned to the
   // existing display size.
   const sizes = async (actions) => {
+    // A silent server would have the client give up the connection, and
+    // then no `size` goes out for that reason.
+    await receive(["nop"]);
     await page.evaluate(() => (window.sizes = []));
     await actions();
     await page.waitForTimeout(1200);
@@ -632,6 +635,99 @@ for (const mode of ["worker", "main"]) {
   await resizeContainer(200, 200);
   await page.evaluate(() => window.session.call("debug_feed", "4.size,1.0,3.200,3.200;4.sync,1.1;"));
   await page.waitForFunction(() => document.querySelector("canvas").getBoundingClientRect().height === 200);
+  await page.evaluate(() => (window.sizes = []));
+
+  // A hidden page does not resize the remote desktop: iPadOS lays a page
+  // that goes to the background out in both orientations for its app
+  // switcher. Once visible, the page sends the size it has then.
+  const setVisibility = (state) =>
+    page.evaluate((state) => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, state);
+  assert.deepEqual(
+    await sizes(async () => {
+      await setVisibility("hidden");
+      await resizeContainer(120, 160);
+    }),
+    [],
+    `${mode}: a hidden page sends no size`,
+  );
+  assert.deepEqual(
+    await sizes(async () => {
+      await resizeContainer(200, 200);
+      await page.waitForTimeout(50);
+      await setVisibility("visible");
+    }),
+    [],
+    `${mode}: a page visible again at the display's size sends no size`,
+  );
+  assert.deepEqual(
+    await sizes(async () => {
+      await setVisibility("hidden");
+      await resizeContainer(120, 160);
+      await page.waitForTimeout(50);
+      // The size changes together with the visibility.
+      await resizeContainer(160, 120);
+      await setVisibility("visible");
+    }),
+    [[160, 120]],
+    `${mode}: a page visible again at another size sends that size once`,
+  );
+  await resizeContainer(200, 200);
+  await page.waitForTimeout(1200);
+  // The layout for the app switcher can come just before the page is hidden.
+  // Waiting for a `size` first starts the test right after a timer tick.
+  await receive(["nop"]);
+  await page.evaluate(() => (window.sizes = []));
+  await resizeContainer(180, 180);
+  await page.waitForFunction(() => window.sizes.length === 1);
+  await resizeContainer(200, 200);
+  await page.waitForTimeout(50);
+  assert.deepEqual(
+    await sizes(async () => {
+      await resizeContainer(120, 160);
+      await page.waitForTimeout(50);
+      await setVisibility("hidden");
+    }),
+    [],
+    `${mode}: a size queued when the page is hidden is not sent`,
+  );
+  // Resizing paused by the page stays paused when it is visible again.
+  assert.deepEqual(
+    await sizes(async () => {
+      await page.evaluate(() => window.session.set_auto_resize(false));
+      await setVisibility("visible");
+    }),
+    [],
+    `${mode}: a page visible again sends no size while auto-resize is paused`,
+  );
+  await resizeContainer(200, 200);
+  await page.evaluate(() => window.session.set_auto_resize(true));
+  await page.waitForTimeout(100);
+
+  // A page hidden while it reconnects catches up as well.
+  assert.deepEqual(
+    await sizes(async () => {
+      await setVisibility("hidden");
+      await page.evaluate(() => {
+        window.session.disconnect();
+        window.session.connect("ws://guac.test/tunnel");
+      });
+      await page.waitForTimeout(100);
+      await resizeContainer(120, 160);
+    }),
+    [],
+    `${mode}: a page that reconnected while hidden sends no size`,
+  );
+  await receive(["size", 0, 200, 200], ["sync", 1, 1]);
+  assert.deepEqual(
+    await sizes(() => setVisibility("visible")),
+    [[120, 160]],
+    `${mode}: it sends its size once visible`,
+  );
+  await resizeContainer(200, 200);
+  await page.waitForTimeout(100);
   await page.evaluate(() => (window.sizes = []));
 
   // A click ends a composition the local IME has not finished: its text is
