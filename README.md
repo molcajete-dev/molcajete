@@ -163,6 +163,8 @@ Start at [docs/README.md](docs/README.md) or jump straight to a topic:
 
 Licensed under the [Apache License 2.0](LICENSE); see [NOTICE](NOTICE). Keysym tables and protocol behaviour are derived from Apache Guacamole (Apache-2.0). Bundled fonts keep their own licenses: DejaVu Sans Mono ([`crates/daemon/assets/fonts/LICENSE`](crates/daemon/assets/fonts/LICENSE)) NanumGothicCoding ([`crates/daemon/assets/fonts/OFL-NanumGothicCoding.txt`](crates/daemon/assets/fonts/OFL-NanumGothicCoding.txt)) and Noto Emoji ([`crates/daemon/assets/fonts/OFL-NotoEmoji.txt`](crates/daemon/assets/fonts/OFL-NotoEmoji.txt)).
 
-Video encoders are external to this project: `molcajeted` executes system `ffmpeg` as a separate process without linking its libraries (unless built optionally with `--features openh264`). Check codec licensing applicable to your distribution of `ffmpeg` or OpenH264.
+The notices of the third-party Rust crates and npm packages are in `licenses/` in the release archives and in `/usr/share/doc/molcajete/` in the container images.
+
+`molcajeted` executes `ffmpeg` as a separate process without linking its libraries (unless built optionally with `--features openh264`). The release archives do not include `ffmpeg`. The `molcajeted` container image does: Debian's build, with `libx264` and `libx265`, under the GPL. The source packages of the Debian packages in both images are attached to each release as `molcajete-v<version>-image-sources.tar`. Check codec licensing applicable to your distribution of `ffmpeg` or OpenH264.
 
 Apache, Apache Guacamole, and Guacamole are trademarks of The Apache Software Foundation. molcajete is an independent project, not affiliated with or endorsed by The Apache Software Foundation.
