@@ -73,7 +73,7 @@ Press **Ctrl+Alt+Shift** (or tap the menu button) to open the session menu:
   - On browsers without background clipboard read access or over plain HTTP, use the **Clipboard** text field in the session menu.
 - **Display** (VNC / RDP):
   - **Remote scale** (RDP): Automatic (matches browser `devicePixelRatio` × 96 DPI) or a fixed scale from 100% to 300%, remembered per connection in `localStorage`.
-  - **Resize to window** (RDP): keeps the remote desktop sized to the browser viewport via Display Control. Disabled when the server does not support Display Control.
+  - **Resize to window** (RDP): keeps the remote desktop sized to the browser viewport via Display Control. A page in the background leaves the size alone and catches up when it is visible again. Disabled when the server does not support Display Control.
   - **Fit**: *Fit to window* scales the remote screen down to fit without enlarging; *Native (1:1)* displays one remote pixel per device pixel.
   - **Stream the whole screen as video**: shown when video mode is available (VNC/RDP with `molcajeted` and a supported browser video codec, unless `force-lossless` is set). Switches the session between busy-area detection (`auto`) and full-screen video (`full-screen`) for games, CAD, or 3D viewports.
   - **Show key bar**: toggles the bottom modifier/navigation key bar for the current desktop session.
