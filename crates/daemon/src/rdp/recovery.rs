@@ -6,6 +6,10 @@
 //! started again, with a protocol reset that has the server send everything
 //! anew, once the page is visible. Only a decoder that keeps failing while
 //! somebody looks at it is given up.
+//!
+//! The client reports such a loss while the page counts as visible more often
+//! than not: just before it says that the page is hidden, or with the first
+//! frames after it is visible again. Neither counts as a failure in view.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -14,6 +18,8 @@ use std::time::{Duration, Instant};
 /// stream. The next one ends passthrough for this client.
 const MAX_RESTARTS: usize = 2;
 const WINDOW: Duration = Duration::from_secs(60);
+/// How close to the page being hidden or shown a failure is put down to that.
+const GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -38,7 +44,11 @@ enum State {
 #[derive(Debug)]
 pub struct Recovery {
     state: State,
+    /// The failures that count towards giving up.
     failures: VecDeque<Instant>,
+    /// When the page became visible again, until a failure is put down to
+    /// that: a decoder that fails again after its restart does count.
+    shown_at: Option<Instant>,
 }
 
 impl Recovery {
@@ -46,6 +56,7 @@ impl Recovery {
         Self {
             state: State::Playing,
             failures: VecDeque::new(),
+            shown_at: None,
         }
     }
 
@@ -57,6 +68,14 @@ impl Recovery {
         if !visible {
             self.state = State::Lost;
             return Action::Wait;
+        }
+        if self
+            .shown_at
+            .take()
+            .is_some_and(|at| now.saturating_duration_since(at) <= GRACE)
+        {
+            self.state = State::Restarting;
+            return Action::Restart;
         }
         while self
             .failures
@@ -73,9 +92,22 @@ impl Recovery {
         Action::Restart
     }
 
+    /// The page is hidden. A failure just before was the first sign of it.
+    pub fn page_hidden(&mut self, now: Instant) {
+        self.shown_at = None;
+        if self
+            .failures
+            .back()
+            .is_some_and(|&at| now.saturating_duration_since(at) <= GRACE)
+        {
+            self.failures.pop_back();
+        }
+    }
+
     /// The page is visible again.
-    pub fn page_shown(&mut self) -> Action {
+    pub fn page_shown(&mut self, now: Instant) -> Action {
         if self.state != State::Lost {
+            self.shown_at = Some(now);
             return Action::Wait;
         }
         self.state = State::Restarting;
@@ -105,13 +137,13 @@ mod tests {
         for _ in 0..10 {
             assert_eq!(recovery.failed(now, false), Action::Wait);
             assert!(recovery.is_pending());
-            assert_eq!(recovery.page_shown(), Action::Restart);
+            assert_eq!(recovery.page_shown(now), Action::Restart);
             assert!(recovery.is_pending());
             recovery.settled();
             assert!(!recovery.is_pending());
         }
         // Nothing was lost.
-        assert_eq!(recovery.page_shown(), Action::Wait);
+        assert_eq!(recovery.page_shown(now), Action::Wait);
     }
 
     #[test]
@@ -142,6 +174,6 @@ mod tests {
         let now = Instant::now();
         assert_eq!(recovery.failed(now, true), Action::Restart);
         assert_eq!(recovery.failed(now, true), Action::Wait);
-        assert_eq!(recovery.page_shown(), Action::Wait);
+        assert_eq!(recovery.page_shown(now), Action::Wait);
     }
 }
