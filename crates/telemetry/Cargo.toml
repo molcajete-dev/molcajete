@@ -24,10 +24,12 @@ metrics = "0.24"
 metrics-exporter-prometheus = { version = "0.18", default-features = false }
 tokio = { version = "1", features = ["net", "rt", "signal", "sync", "time"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+tracing-appender = "0.2.6"
 
 # SIGPROF sampling does not exist on Windows.
 [target.'cfg(unix)'.dependencies]
 pprof = { version = "0.15", optional = true, default-features = false, features = ["prost-codec", "flamegraph"] }
 
 [dev-dependencies]
+tempfile = "3.27.0"
 tower = { version = "0.5", features = ["util"] }
