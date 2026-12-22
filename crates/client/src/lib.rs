@@ -148,6 +148,8 @@ mod wasm_api {
         /// Whether the page is visible (`document.visibilityState`). The time
         /// it is hidden does not count as frame lag: the browser may suspend
         /// the page, and a worker cannot see that itself.
+        /// A hidden page does not resize the remote desktop; once visible
+        /// it asks for the size it has then, if that is another one.
         pub fn set_page_visible(&self, visible: bool) {
             self.run(|inner| inner.set_page_visible(visible));
         }

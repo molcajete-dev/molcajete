@@ -300,6 +300,7 @@ pub struct Inner {
     cursor_density: f64,
     auto_resize: bool,
     pending_resize: Option<(u32, u32)>,
+    /// Whether the page is visible. A hidden page asks for no size.
     page_visible: bool,
     /// Draw to the canvas as soon as something changed instead of in the
     /// next animation frame (see [`Inner::set_early_composite`]).
@@ -2013,8 +2014,28 @@ impl Inner {
 
     pub fn set_page_visible(&mut self, visible: bool) {
         self.display.set_page_visible(visible);
-        if std::mem::replace(&mut self.page_visible, visible) != visible && self.is_connected() {
+        let was_visible = std::mem::replace(&mut self.page_visible, visible);
+        self.hold_resize(was_visible);
+        if visible != was_visible && self.is_connected() {
             self.send(&page_visible::instruction(visible));
+        }
+    }
+
+    /// Drops the queued resize of a page that was hidden, and queues the
+    /// size it has once it is visible again. iPadOS lays a page that goes to
+    /// the background out in both orientations for its app switcher, which
+    /// is no reason to resize the remote desktop twice.
+    fn hold_resize(&mut self, was_visible: bool) {
+        if !self.page_visible {
+            self.pending_resize = None;
+        } else if !was_visible && self.auto_resize {
+            if self.dom.is_some() {
+                self.viewport = self.container_size_now();
+                self.update_scale();
+            }
+            // Also while a connection is being opened: its URL may carry a
+            // size from when the page was hidden.
+            self.queue_resize();
         }
     }
 
@@ -2679,8 +2700,12 @@ impl Inner {
     }
 
     /// Queues a `size` for the container in device pixels. It is sent from
-    /// the timer, so a window drag produces one request.
+    /// the timer, so a window drag produces one request. A hidden page
+    /// queues nothing: `hold_resize` catches up when it is visible.
     fn queue_resize(&mut self) {
+        if !self.page_visible {
+            return;
+        }
         let w = (self.viewport.0 * self.dpr).round() as u32;
         let h = (self.viewport.1 * self.dpr).round() as u32;
         if w >= 64 && h >= 64 {
@@ -2893,7 +2918,9 @@ impl Inner {
     fn on_timer(&mut self) {
         let t = now();
         if self.is_connected() {
-            if let Some((w, h)) = self.pending_resize.take() {
+            if let Some((w, h)) = self.pending_resize.take()
+                && (w, h) != self.display_size()
+            {
                 self.send_size(w, h);
             }
             if t - self.last_nop >= 5000.0 {

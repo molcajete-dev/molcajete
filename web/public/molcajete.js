@@ -1016,10 +1016,19 @@ export class MolcajeteSession {
 
   /**
    * Tells the client while the page is hidden: the browser may suspend it
-   * then, and that time is not the client's frame lag.
+   * then, and that time is not the client's frame lag. A hidden page does
+   * not resize the remote desktop either, so the worker gets the size the
+   * page has now before it hears that the page is visible again.
    */
   #watchVisibility() {
-    const report = () => this.call("set_page_visible", document.visibilityState !== "hidden");
+    const report = () => {
+      const visible = document.visibilityState !== "hidden";
+      if (visible && this.#worker) {
+        const r = this.#container.getBoundingClientRect();
+        this.#post("set_viewport", r.width, r.height, devicePixelRatio || 1);
+      }
+      this.call("set_page_visible", visible);
+    };
     this.#listen(document, "visibilitychange", report);
     if (document.visibilityState === "hidden") report();
   }
