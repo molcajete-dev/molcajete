@@ -38,6 +38,18 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     chmod -R a+rX /out
 
 # ---------------------------------------------------------------------------
+FROM rust:${RUST_VERSION}-${DEBIAN_SUITE} AS licenses
+ARG CARGO_ABOUT_VERSION=0.9.3
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    cargo install cargo-about --version "${CARGO_ABOUT_VERSION}" --locked --features cli
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    set -eux; \
+    scripts/licenses.sh /out/licenses; \
+    chmod -R a+rX /out
+
+# ---------------------------------------------------------------------------
 FROM rust:${RUST_VERSION}-${DEBIAN_SUITE} AS daemon-build
 ARG CARGO_PROFILE=release
 WORKDIR /src
@@ -74,15 +86,18 @@ LABEL org.opencontainers.image.source="https://github.com/molcajete-dev/molcajet
       org.opencontainers.image.url="https://github.com/molcajete-dev/molcajete" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.vendor="molcajete-dev"
+COPY --from=licenses /out/licenses /usr/share/doc/molcajete
 ENV MOLCAJETE_LOG_FORMAT=json
 ENTRYPOINT ["/usr/bin/tini", "--"]
 
 # ---------------------------------------------------------------------------
 FROM runtime-base AS daemon
 LABEL org.opencontainers.image.title="molcajeted" \
-      org.opencontainers.image.description="Guacamole-compatible remote desktop proxy daemon (RDP, VNC, SSH)"
+      org.opencontainers.image.description="Guacamole-compatible remote desktop proxy daemon (RDP, VNC, SSH)" \
+      org.opencontainers.image.licenses="Apache-2.0 AND GPL-2.0-or-later"
 # ffmpeg provides the video encoders (libsvtav1, libx265, libx264); it runs as
-# a child process and is not linked.
+# a child process and is not linked. Debian builds it under the GPL, so a
+# published image needs its source packages: .github/workflows/image-sources.yml.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg \
  && rm -rf /var/lib/apt/lists/*
@@ -98,6 +113,7 @@ FROM runtime-base AS gateway
 LABEL org.opencontainers.image.title="molcajete-gateway" \
       org.opencontainers.image.description="Clientless remote desktop web gateway and WebAssembly client"
 COPY --from=gateway-build /out/bin/molcajete-gateway /usr/local/bin/molcajete-gateway
+COPY --from=web-build /out/web/licenses.md /usr/share/doc/molcajete/THIRD_PARTY_LICENSES-web.md
 # Without MOLCAJETE_DATABASE_URL, users and connections are kept in SQLite
 # under MOLCAJETE_DATA_DIR: mount a volume there to keep them.
 # Mounting /etc/molcajete/gateway.toml is optional: when absent, the gateway

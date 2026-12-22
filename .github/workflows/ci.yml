@@ -40,6 +40,17 @@ jobs:
       - run: bun install --frozen-lockfile && bun run check
         working-directory: web
 
+  licenses:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+      - run: scripts/licenses.sh licenses
+
   platform-check:
     strategy:
       fail-fast: false
