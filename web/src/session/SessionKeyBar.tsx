@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useRef, type MouseEvent as ReactMouseEvent} from 'react';
+import {useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent} from 'react';
 import * as stylex from '@stylexjs/stylex';
 import {Section} from '@astryxdesign/core/Section';
 import {HStack} from '@astryxdesign/core/Stack';
@@ -20,7 +20,7 @@ import {
 } from '@heroicons/react/24/outline';
 import {useT} from '../i18n';
 import type {HeldModifiers, Hold} from './client';
-import {KEYSYM, SYMBOLS, nextHold} from './keyBar';
+import {FUNCTION_KEYS, KEYSYM, SYMBOLS, nextHold, showsFunctionKeys} from './keyBar';
 import {isOpenableLink} from './terminal';
 import KeyboardIcon from './KeyboardIcon';
 
@@ -29,13 +29,18 @@ const REPEAT_DELAY_MS = 400;
 const REPEAT_INTERVAL_MS = 80;
 
 const styles = stylex.create({
-  // Sideways panning scrolls the keys; no gesture on the bar zooms the page.
-  root: {position: 'relative', flexShrink: 0, touchAction: 'pan-x'},
+  // Panning scrolls the keys, sideways within a row and up or down between
+  // the rows; no gesture on the bar zooms the page.
+  root: {position: 'relative', flexShrink: 0, touchAction: 'pan-x pan-y'},
   // Over the last rows of the terminal, clear of the keyboard.
   link: {position: 'absolute', insetInline: 8, bottom: '100%', marginBottom: 8},
   linkTarget: {flexGrow: 1, minWidth: 0},
+  // One row high, and never at rest between two rows.
+  rows: {flexGrow: 1, minWidth: 0, scrollbarWidth: 'none', scrollSnapType: 'y mandatory'},
   // The cut-off key at the edge shows that the strip scrolls.
-  keys: {flexGrow: 1, minWidth: 0, scrollbarWidth: 'none'},
+  keys: {scrollbarWidth: 'none', scrollSnapAlign: 'start', scrollSnapStop: 'always'},
+  // Its text would be cut off before the strip gives way.
+  functionToggle: {flexShrink: 0},
 });
 
 type Props = {
@@ -132,7 +137,8 @@ function ArrowKey({label, icon, onPress}: {label: string; icon: typeof ArrowLeft
 /**
  * Keys an on-screen keyboard lacks or a browser intercepts, in a bar under
  * the session: above the on-screen keyboard while it is open, at the bottom
- * of the window otherwise.
+ * of the window otherwise. The function keys are a second row, reached by
+ * scrolling the bar up or down or with its Fn button.
  */
 export default function SessionKeyBar({
   mode,
@@ -146,6 +152,18 @@ export default function SessionKeyBar({
   link,
 }: Props) {
   const t = useT();
+  const rows = useRef<HTMLDivElement>(null);
+  const [isFunctionRow, setIsFunctionRow] = useState(false);
+  // The scroll position decides which row shows; the state only follows it.
+  const showFunctionRow = (shows: boolean) => {
+    const viewport = rows.current;
+    if (!viewport) return;
+    const isMotionReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    viewport.scrollTo({
+      top: shows ? viewport.clientHeight : 0,
+      behavior: isMotionReduced ? 'auto' : 'smooth',
+    });
+  };
   const key = (label: string, keysym: number) => (
     <Button key={label} label={label} size="lg" variant="ghost" onClick={() => onKey(keysym)} />
   );
@@ -182,52 +200,80 @@ export default function SessionKeyBar({
       <Section variant="section" dividers={['top']} padding={2}>
         <HStack gap={2} vAlign="center">
           <ScrollableArea
-            axis="inline"
+            ref={rows}
+            axis="block"
             overscroll="contain"
-            label={mode === 'terminal' ? t('session.keyBar.terminalKeys') : t('session.keyBar.desktopKeys')}
-            xstyle={styles.keys}>
-            <HStack gap={1} vAlign="center">
-              {mode === 'terminal' ? (
-                <>
-                  {key('Esc', KEYSYM.escape)}
-                  {key('Tab', KEYSYM.tab)}
-                  <ModifierKey name="ctrl" label="Ctrl" hold={modifiers.ctrl} onHold={onHold} />
-                  {arrows}
-                  <ModifierKey name="alt" label="Alt" hold={modifiers.alt} onHold={onHold} />
-                  {onPaste && (
-                    <IconButton
-                      label={t('session.keyBar.paste')}
-                      size="lg"
-                      variant="ghost"
-                      icon={<Icon icon={ClipboardDocumentIcon} />}
-                      onClick={onPaste}
-                    />
-                  )}
-                  {SYMBOLS.map(symbol => key(symbol, symbol.codePointAt(0)!))}
-                  {key('Home', KEYSYM.home)}
-                  {key('End', KEYSYM.end)}
-                  {key('PgUp', KEYSYM.pageUp)}
-                  {key('PgDn', KEYSYM.pageDown)}
-                </>
-              ) : (
-                <>
-                  <ModifierKey name="meta" label="Cmd" hold={modifiers.meta} onHold={onHold} />
-                  <ModifierKey name="ctrl" label="Ctrl" hold={modifiers.ctrl} onHold={onHold} />
-                  <ModifierKey name="alt" label="Alt" hold={modifiers.alt} onHold={onHold} />
-                  <ModifierKey name="shift" label="Shift" hold={modifiers.shift} onHold={onHold} />
-                  {key('Esc', KEYSYM.escape)}
-                  {key('Tab', KEYSYM.tab)}
-                  {arrows}
-                  {key('Home', KEYSYM.home)}
-                  {key('End', KEYSYM.end)}
-                  {key('PgUp', KEYSYM.pageUp)}
-                  {key('PgDn', KEYSYM.pageDown)}
-                  {key('Del', KEYSYM.delete)}
-                </>
-              )}
-            </HStack>
+            label={t('session.keyBar.rows')}
+            height="var(--size-element-lg)"
+            xstyle={styles.rows}
+            onScroll={({currentTarget}) =>
+              setIsFunctionRow(showsFunctionKeys(currentTarget.scrollTop, currentTarget.clientHeight))
+            }>
+            <ScrollableArea
+              axis="inline"
+              overscroll="contain"
+              label={mode === 'terminal' ? t('session.keyBar.terminalKeys') : t('session.keyBar.desktopKeys')}
+              xstyle={styles.keys}>
+              <HStack gap={1} vAlign="center">
+                {mode === 'terminal' ? (
+                  <>
+                    {key('Esc', KEYSYM.escape)}
+                    {key('Tab', KEYSYM.tab)}
+                    <ModifierKey name="ctrl" label="Ctrl" hold={modifiers.ctrl} onHold={onHold} />
+                    {arrows}
+                    <ModifierKey name="alt" label="Alt" hold={modifiers.alt} onHold={onHold} />
+                    {onPaste && (
+                      <IconButton
+                        label={t('session.keyBar.paste')}
+                        size="lg"
+                        variant="ghost"
+                        icon={<Icon icon={ClipboardDocumentIcon} />}
+                        onClick={onPaste}
+                      />
+                    )}
+                    {SYMBOLS.map(symbol => key(symbol, symbol.codePointAt(0)!))}
+                    {key('Home', KEYSYM.home)}
+                    {key('End', KEYSYM.end)}
+                    {key('PgUp', KEYSYM.pageUp)}
+                    {key('PgDn', KEYSYM.pageDown)}
+                  </>
+                ) : (
+                  <>
+                    <ModifierKey name="meta" label="Cmd" hold={modifiers.meta} onHold={onHold} />
+                    <ModifierKey name="ctrl" label="Ctrl" hold={modifiers.ctrl} onHold={onHold} />
+                    <ModifierKey name="alt" label="Alt" hold={modifiers.alt} onHold={onHold} />
+                    <ModifierKey name="shift" label="Shift" hold={modifiers.shift} onHold={onHold} />
+                    {key('Esc', KEYSYM.escape)}
+                    {key('Tab', KEYSYM.tab)}
+                    {arrows}
+                    {key('Home', KEYSYM.home)}
+                    {key('End', KEYSYM.end)}
+                    {key('PgUp', KEYSYM.pageUp)}
+                    {key('PgDn', KEYSYM.pageDown)}
+                    {key('Del', KEYSYM.delete)}
+                  </>
+                )}
+              </HStack>
+            </ScrollableArea>
+            <ScrollableArea
+              axis="inline"
+              overscroll="contain"
+              label={t('session.keyBar.functionKeys')}
+              xstyle={styles.keys}>
+              <HStack gap={1} vAlign="center">
+                {FUNCTION_KEYS.map(({label, keysym}) => key(label, keysym))}
+              </HStack>
+            </ScrollableArea>
           </ScrollableArea>
-          {/* Out of the strip, so that it never scrolls out of view. */}
+          {/* Out of the strip, so that these never scroll out of view. */}
+          <ToggleButton
+            label={t('session.keyBar.functionKeys')}
+            size="lg"
+            isPressed={isFunctionRow}
+            onPressedChange={showFunctionRow}
+            xstyle={styles.functionToggle}>
+            Fn
+          </ToggleButton>
           <ToggleButton
             label={isKeyboardOpen ? t('session.keyBar.hideKeyboard') : t('session.keyBar.showKeyboard')}
             size="lg"

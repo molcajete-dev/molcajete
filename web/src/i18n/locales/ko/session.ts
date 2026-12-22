@@ -200,6 +200,8 @@ export const koSession = {
   'session.keyBar.openLink': '열기',
   'session.keyBar.terminalKeys': '터미널 키',
   'session.keyBar.desktopKeys': '데스크톱 키',
+  'session.keyBar.functionKeys': '기능 키',
+  'session.keyBar.rows': '키 줄',
   'session.keyBar.paste': '붙여넣기',
   'session.keyBar.hideKeyboard': '키보드 숨기기',
   'session.keyBar.showKeyboard': '키보드 표시',

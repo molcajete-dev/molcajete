@@ -19,11 +19,17 @@ export const KEYSYM = {
 /** Shell characters that sit two layers deep on an on-screen keyboard. */
 export const SYMBOLS = ['|', '/', '-', '~'] as const;
 
+/** F1 to F12, which tablet keyboards such as the Magic Keyboard for iPad lack. */
+export const FUNCTION_KEYS = Array.from({length: 12}, (_, i) => ({label: `F${i + 1}`, keysym: 0xffbe + i}));
+
 /** What a tap on a modifier key does: hold it for one key, then lock it, then let go. */
 export function nextHold(hold: Hold): Hold {
   if (hold === 'off') return 'once';
   return hold === 'once' ? 'locked' : 'off';
 }
+
+/** Whether the function keys, the lower of the bar's two rows, are the row in view. */
+export const showsFunctionKeys = (scrollTop: number, rowHeight: number) => scrollTop > rowHeight / 2;
 
 /**
  * Whether the terminal key bar shows: what the user chose in this browser,
