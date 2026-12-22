@@ -44,6 +44,8 @@ const styles = stylex.create({
 });
 
 type Props = {
+  /** Takes up its place but no input, while the session is not connected. */
+  isInert: boolean;
   mode: 'terminal' | 'desktop';
   modifiers: HeldModifiers;
   onHold: (name: keyof HeldModifiers, hold: Hold) => void;
@@ -141,6 +143,7 @@ function ArrowKey({label, icon, onPress}: {label: string; icon: typeof ArrowLeft
  * scrolling the bar up or down or with its Fn button.
  */
 export default function SessionKeyBar({
+  isInert,
   mode,
   modifiers,
   onHold,
@@ -178,6 +181,7 @@ export default function SessionKeyBar({
   return (
     <div
       {...stylex.props(styles.root)}
+      inert={isInert}
       // A key that takes keyboard focus from the remote screen closes the on-screen keyboard.
       onMouseDown={(event: ReactMouseEvent) => event.preventDefault()}>
       {/* A finger cannot hold Ctrl and click: the link it tapped is opened from here. */}
