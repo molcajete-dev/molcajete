@@ -36,6 +36,17 @@ cp dist/package.json dist/index.d.ts dist/iron-remote-desktop-rdp.js \
   <molcajete>/web/vendor/iron-remote-desktop-rdp/
 ```
 
+The build contains Rust crates whose notices are in `THIRD_PARTY_LICENSES.txt`.
+Regenerate it from the root of the IronRDP checkout with `cargo-about`, after
+setting `targets` to `wasm32-unknown-unknown` in a copy of molcajete's
+`about.toml`:
+
+```sh
+cargo about generate -m crates/ironrdp-web/Cargo.toml -c <about.toml copy> \
+  --fail --locked -o <molcajete>/web/vendor/iron-remote-desktop-rdp/THIRD_PARTY_LICENSES.txt \
+  <molcajete>/about.hbs
+```
+
 ## Removing
 
 Once a published release contains `Devolutions/IronRDP#2324`, depend on it

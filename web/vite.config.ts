@@ -16,5 +16,11 @@ export default defineConfig({
       '/websocket-tunnel': {target: gateway.replace(/^http/, 'ws'), ws: true},
     },
   },
-  build: {outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 1500},
+  build: {
+    outDir: 'dist',
+    emptyOutDir: true,
+    chunkSizeWarningLimit: 1500,
+    // The notices of the bundled npm packages, for scripts/licenses.sh.
+    license: {fileName: 'licenses.md'},
+  },
 });
