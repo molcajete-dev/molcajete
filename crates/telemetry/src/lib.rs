@@ -16,8 +16,9 @@
 //! never exposed through the public reverse proxy.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -25,7 +26,10 @@ use axum::Router;
 use axum::http::header;
 use axum::routing::get;
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
+use tokio::sync::watch;
 use tracing::info;
+use tracing_appender::rolling::{RollingFileAppender, Rotation};
+use tracing_subscriber::fmt::writer::BoxMakeWriter;
 
 /// Buckets for latency histograms (most of them are hot-path timings in the
 /// sub-millisecond to second range).
@@ -136,6 +140,16 @@ pub fn init_logging(format: LogFormat, default_filter: &str) {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| default_filter.into());
     let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    let builder = match LOG_FILES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+    {
+        Some(files) => builder
+            .with_ansi(false)
+            .with_writer(BoxMakeWriter::new(files)),
+        None => builder.with_writer(BoxMakeWriter::new(std::io::stdout)),
+    };
     match format {
         LogFormat::Text => builder.init(),
         LogFormat::Json => builder
@@ -144,6 +158,33 @@ pub fn init_logging(format: LogFormat, default_filter: &str) {
             .with_current_span(true)
             .with_span_list(false)
             .init(),
+    }
+}
+
+/// Days of logs that [`log_to_files`] keeps.
+const LOG_FILES_KEPT: usize = 14;
+
+static LOG_FILES: Mutex<Option<RollingFileAppender>> = Mutex::new(None);
+
+/// Makes [`init_logging`] write to `<dir>/<name>.<date>.log` instead of
+/// standard output, one file a day, for a process without a console.
+pub fn log_to_files(dir: &Path, name: &str) -> anyhow::Result<()> {
+    let files = RollingFileAppender::builder()
+        .rotation(Rotation::DAILY)
+        .filename_prefix(name)
+        .filename_suffix("log")
+        .max_log_files(LOG_FILES_KEPT)
+        .build(dir)
+        .with_context(|| format!("opening the log in {}", dir.display()))?;
+    *LOG_FILES.lock().unwrap_or_else(PoisonError::into_inner) = Some(files);
+    Ok(())
+}
+
+/// Installs the default subscriber if there is none yet, to log an error
+/// from before the configuration was read.
+pub fn ensure_logging() {
+    if !tracing::dispatcher::has_been_set() {
+        init_logging(LogFormat::default(), "info");
     }
 }
 
@@ -412,9 +453,25 @@ mod profiling {
     }
 }
 
-/// Resolves when the process is asked to stop: Ctrl+C, or SIGTERM (what
+/// Set once the process should stop, by [`request_shutdown`].
+static SHUTDOWN: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::Sender::new(false));
+/// Counts the requests to reload the configuration.
+static RELOAD: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
+
+/// Makes [`shutdown_signal`] resolve, now and in later calls. For a Windows
+/// service, which is not stopped by a signal.
+pub fn request_shutdown() {
+    SHUTDOWN.send_replace(true);
+}
+
+/// Has the same effect as the signals of [`reload_signal`].
+pub fn request_reload() {
+    RELOAD.send_modify(|generation| *generation = generation.wrapping_add(1));
+}
+
+/// Resolves when the process is asked to stop: Ctrl+C, SIGTERM (what
 /// `docker stop` and Kubernetes send; as PID 1 in a container the default
-/// action would be ignored).
+/// action would be ignored), or [`request_shutdown`].
 pub async fn shutdown_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
@@ -430,29 +487,30 @@ pub async fn shutdown_signal() {
     };
     #[cfg(not(unix))]
     let terminate = std::future::pending::<()>();
+    let mut requests = SHUTDOWN.subscribe();
+    let requested = async {
+        // The sender is static, so this only returns once requested.
+        let _ = requests.wait_for(|requested| *requested).await;
+    };
     tokio::select! {
         () = ctrl_c => {}
         () = terminate => {}
+        () = requested => {}
     }
 }
 
 /// Watches for configuration reload requests (`SIGHUP` on Unix, `Ctrl+Break`
-/// on Windows).
+/// on Windows, or [`request_reload`]).
 ///
 /// The returned receiver increments its counter on each signal; callers loop on
 /// `reload.changed().await.is_ok()`. Must be called from within a tokio runtime.
-pub fn reload_signal() -> tokio::sync::watch::Receiver<u64> {
-    let (tx, rx) = tokio::sync::watch::channel(0u64);
+pub fn reload_signal() -> watch::Receiver<u64> {
     #[cfg(unix)]
     match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
         Ok(mut sig) => {
             tokio::spawn(async move {
-                let mut generation = 0u64;
                 while sig.recv().await.is_some() {
-                    generation = generation.wrapping_add(1);
-                    if tx.send(generation).is_err() {
-                        break;
-                    }
+                    request_reload();
                 }
             });
         }
@@ -464,12 +522,8 @@ pub fn reload_signal() -> tokio::sync::watch::Receiver<u64> {
     match tokio::signal::windows::ctrl_break() {
         Ok(mut sig) => {
             tokio::spawn(async move {
-                let mut generation = 0u64;
                 while sig.recv().await.is_some() {
-                    generation = generation.wrapping_add(1);
-                    if tx.send(generation).is_err() {
-                        break;
-                    }
+                    request_reload();
                 }
             });
         }
@@ -477,9 +531,7 @@ pub fn reload_signal() -> tokio::sync::watch::Receiver<u64> {
             tracing::warn!(error = %err, "failed to install Ctrl+Break handler; live reload disabled");
         }
     }
-    #[cfg(not(any(unix, windows)))]
-    drop(tx);
-    rx
+    RELOAD.subscribe()
 }
 
 #[cfg(test)]
@@ -677,5 +729,57 @@ mod tests {
         assert!(!handle.set_profiling(true).unwrap());
         assert!(handle.set_profiling(false).unwrap());
         assert!(!handle.profiling_enabled());
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_requested_shutdown_resolves_earlier_and_later_waits() {
+        runtime().block_on(async {
+            let mut waiting = std::pin::pin!(shutdown_signal());
+            let early = tokio::time::timeout(Duration::from_millis(20), &mut waiting).await;
+            assert!(early.is_err(), "resolved without a request");
+            request_shutdown();
+            waiting.await;
+            shutdown_signal().await;
+        });
+    }
+
+    #[test]
+    fn a_requested_reload_reaches_the_receiver() {
+        runtime().block_on(async {
+            let mut reload = reload_signal();
+            request_reload();
+            tokio::time::timeout(Duration::from_secs(5), reload.changed())
+                .await
+                .expect("no reload")
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn log_files_are_created_in_an_existing_or_new_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        log_to_files(&logs, "molcajeted").unwrap();
+        let name = std::fs::read_dir(&logs)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .file_name()
+            .into_string()
+            .unwrap();
+        assert!(name.starts_with("molcajeted.") && name.ends_with(".log"));
+        // Not picked up by a subscriber that another test installs.
+        LOG_FILES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
     }
 }

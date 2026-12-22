@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 molcajete-protocol.workspace = true
+molcajete-service.workspace = true
 molcajete-telemetry.workspace = true
 anyhow.workspace = true
 base64.workspace = true

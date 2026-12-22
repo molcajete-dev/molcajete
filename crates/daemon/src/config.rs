@@ -80,6 +80,16 @@ pub struct DaemonCli {
     pub resume_max_detached: Option<usize>,
     #[command(flatten)]
     pub telemetry: TelemetryArgs,
+    #[cfg(windows)]
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[cfg(windows)]
+#[derive(clap::Subcommand, Debug, Clone)]
+pub enum Command {
+    /// Installs and controls molcajeted as a Windows service.
+    Service(molcajete_service::ServiceArgs),
 }
 
 /// Video list accepted in `molcajeted.toml`: either `"h265,h264,av1"` or

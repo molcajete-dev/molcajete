@@ -17,6 +17,7 @@ code, comments, docs, commit messages, issues and pull requests.
 | `crates/gateway` | `molcajete-gateway`: tunnel, JSON API, authentication, database |
 | `crates/daemon` | `molcajeted`: the daemon that speaks RDP, VNC and SSH |
 | `crates/telemetry` | logs, metrics and profiles shared by the binaries |
+| `crates/service` | the `service` subcommand and Windows service host shared by the binaries |
 | `web/` | React UI with the Astryx design system (bun) |
 | `tests/browser` | renderer, input, tunnel and playback tests in headless Chromium (npm) |
 | `fuzz/` | fuzz targets, outside the workspace (nightly, `cargo fuzz`) |
