@@ -141,8 +141,8 @@ Every packaged install keeps configuration in a user-owned location that survive
 
 | What | Details |
 | --- | --- |
-| Configuration files | Scoop: `$(scoop prefix molcajete)\persist\molcajete\config\{molcajeted,gateway}.toml` (via `persist`). Release `.zip` / service: next to `run-{molcajeted,gateway}.ps1` or `%ProgramData%\molcajete\{molcajeted,gateway}.toml` |
-| Data directory | Scoop: `$(scoop prefix molcajete)\persist\molcajete\data\`. Standalone / service: `[server] data_dir` in `gateway.toml` |
+| Configuration files | Scoop: `$(scoop prefix molcajete)\config\{molcajeted,gateway}.toml` (kept across updates via `persist`). Release `.zip`: next to `run-{molcajeted,gateway}.ps1` or `%ProgramData%\molcajete\{molcajeted,gateway}.toml`. [Windows services](#windows-services) read only their own copy, `%ProgramData%\molcajete\<service>\{molcajeted,gateway}.toml` |
+| Data directory | Scoop: `$(scoop prefix molcajete)\data\`. Release `.zip`: `[server] data_dir` in `gateway.toml`. Windows service: `%ProgramData%\molcajete\<service>\data\` unless `data_dir` says otherwise |
 | Wrapper scripts | `run-molcajeted.ps1` and `run-gateway.ps1` discover the config file automatically and only override keys passed as explicit script parameters |
 | Live reload / restart | Press `Ctrl+Break` in an interactive console to reload runtime settings in place; as a Windows service, run `molcajeted service reload` / `molcajete-gateway service reload` |
 
@@ -243,7 +243,8 @@ molcajete-gateway service install --config .\gateway.toml
 - **Account**: each service runs as its own virtual account, `NT SERVICE\<service>`, not as `LocalSystem`. It can write only its data and logs. Grant it access to any other path in the configuration, such as `drive-path`: `icacls D:\drives /grant "NT SERVICE\molcajeted:(OI)(CI)M"`. It cannot read a user's profile.
 - **ffmpeg**: `molcajeted service install` copies the configured `ffmpeg`, or the one in `PATH`, next to the service, so that no user-writable program runs as the service. `--ffmpeg <path>` uses an existing one in place; repeat it on every update.
 - **Updates**: `scoop update` does not change the installed service. Run `service install` again from the new version; it keeps the configuration and dependencies, and copies ffmpeg again.
-- **Configuration**: `--config` copies the file and keeps the previous one as `.bak`. Without it, the configuration already in place stays in use.
+- **Configuration**: `--config` copies the file and keeps the previous one as `.bak`. Without it, the configuration already in place stays in use. Later changes belong in the service's copy, edited as an administrator; changes to the original have no effect.
+- **Scoop's `gateway.toml`**: it sets `data_dir` to a directory in your profile, which the service cannot access. Install from a copy without that line, so that the data goes to the service's own directory.
 - **Start order**: `--depends-on Tailscale` starts the service after Tailscale, for a Tailscale bind address. After a failed start, Windows tries again after 5, 30 and then every 60 seconds.
 - **Several instances**: `service --name <name> install` installs another one under its own name and directories.
 - **From NSSM or WinSW**: remove the old service first, then install with its configuration. For the gateway, stop it and copy its data directory, including `secret.key`, to the new one before starting to use it.
