@@ -378,7 +378,7 @@ mod wasm {
                         slot.finish(ImageState::Failed);
                         with_inner(&output_weak, |inner| {
                             inner.display().process();
-                            inner.video_failed(stream);
+                            inner.video_failed(stream, "Unsupported video frame format");
                         });
                         return;
                     }
@@ -463,8 +463,9 @@ mod wasm {
                 fail_all(&error_pending);
                 with_inner(&error_weak, |inner| inner.display().process());
                 let weak = error_weak.clone();
+                let reason = crate::scope::describe_error(&err);
                 wasm_bindgen_futures::spawn_local(async move {
-                    with_inner(&weak, |inner| inner.video_failed(stream));
+                    with_inner(&weak, |inner| inner.video_failed(stream, &reason));
                 });
             });
 

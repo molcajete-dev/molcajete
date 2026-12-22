@@ -16,6 +16,7 @@ pub mod binary;
 pub mod camera;
 pub mod egfx_stream;
 mod instruction;
+pub mod page_visible;
 mod parser;
 pub mod refresh;
 pub mod resume;

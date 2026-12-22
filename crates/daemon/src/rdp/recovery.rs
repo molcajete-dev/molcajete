@@ -1,0 +1,147 @@
+//! What to do when the client's decoder of the EGFX passthrough stream
+//! failed.
+//!
+//! A failure does not mean that the client cannot play the stream: iPadOS
+//! takes the decoder of an app in the background away. So the stream is
+//! started again, with a protocol reset that has the server send everything
+//! anew, once the page is visible. Only a decoder that keeps failing while
+//! somebody looks at it is given up.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+/// Failures of a visible page within [`WINDOW`] that are answered with a new
+/// stream. The next one ends passthrough for this client.
+const MAX_RESTARTS: usize = 2;
+const WINDOW: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Ask the server for a protocol reset now.
+    Restart,
+    /// Nothing for now: either the page is hidden, or a restart is under way.
+    Wait,
+    /// Decode on the server side from now on.
+    GiveUp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    /// The client plays the stream, as far as is known.
+    Playing,
+    /// The stream is gone and starts again when the page is visible.
+    Lost,
+    /// The server was asked for a protocol reset.
+    Restarting,
+}
+
+#[derive(Debug)]
+pub struct Recovery {
+    state: State,
+    failures: VecDeque<Instant>,
+}
+
+impl Recovery {
+    pub fn new() -> Self {
+        Self {
+            state: State::Playing,
+            failures: VecDeque::new(),
+        }
+    }
+
+    /// The client's decoder failed.
+    pub fn failed(&mut self, now: Instant, visible: bool) -> Action {
+        if self.state != State::Playing {
+            return Action::Wait;
+        }
+        if !visible {
+            self.state = State::Lost;
+            return Action::Wait;
+        }
+        while self
+            .failures
+            .front()
+            .is_some_and(|&at| now.saturating_duration_since(at) > WINDOW)
+        {
+            self.failures.pop_front();
+        }
+        if self.failures.len() >= MAX_RESTARTS {
+            return Action::GiveUp;
+        }
+        self.failures.push_back(now);
+        self.state = State::Restarting;
+        Action::Restart
+    }
+
+    /// The page is visible again.
+    pub fn page_shown(&mut self) -> Action {
+        if self.state != State::Lost {
+            return Action::Wait;
+        }
+        self.state = State::Restarting;
+        Action::Restart
+    }
+
+    /// Whether the client has no stream to put frames into.
+    pub fn is_pending(&self) -> bool {
+        self.state != State::Playing
+    }
+
+    /// A new stream begins, or passthrough ended.
+    pub fn settled(&mut self) {
+        self.state = State::Playing;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_decoder_lost_in_the_background_starts_again_when_the_page_is_shown() {
+        let mut recovery = Recovery::new();
+        let now = Instant::now();
+        // However often that happens.
+        for _ in 0..10 {
+            assert_eq!(recovery.failed(now, false), Action::Wait);
+            assert!(recovery.is_pending());
+            assert_eq!(recovery.page_shown(), Action::Restart);
+            assert!(recovery.is_pending());
+            recovery.settled();
+            assert!(!recovery.is_pending());
+        }
+        // Nothing was lost.
+        assert_eq!(recovery.page_shown(), Action::Wait);
+    }
+
+    #[test]
+    fn a_decoder_that_keeps_failing_in_view_is_given_up() {
+        let mut recovery = Recovery::new();
+        let now = Instant::now();
+        for _ in 0..MAX_RESTARTS {
+            assert_eq!(recovery.failed(now, true), Action::Restart);
+            recovery.settled();
+        }
+        assert_eq!(recovery.failed(now, true), Action::GiveUp);
+    }
+
+    #[test]
+    fn failures_far_apart_do_not_add_up() {
+        let mut recovery = Recovery::new();
+        let mut now = Instant::now();
+        for _ in 0..10 {
+            assert_eq!(recovery.failed(now, true), Action::Restart);
+            recovery.settled();
+            now += WINDOW;
+        }
+    }
+
+    #[test]
+    fn one_restart_at_a_time() {
+        let mut recovery = Recovery::new();
+        let now = Instant::now();
+        assert_eq!(recovery.failed(now, true), Action::Restart);
+        assert_eq!(recovery.failed(now, true), Action::Wait);
+        assert_eq!(recovery.page_shown(), Action::Wait);
+    }
+}

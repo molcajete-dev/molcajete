@@ -128,6 +128,7 @@ Build `web/public/pkg` first (`scripts/build-web.sh` or `SKIP_UI=1 scripts/build
 | `playback.test.mjs` | `RecordingPlayer` seek/play pixel parity, wasm PNG seek decoder vs browser decoder, and WebGL context loss recovery. |
 | `tunnel.test.mjs` | Disconnect/interrupt codes (`SESSION_CONFLICT`, etc.) and canvas preservation across reconnects. |
 | `context.test.mjs` | `WEBGL_lose_context` recovery, `sync` answering while lost, and `refresh` redraw in worker and main-thread modes. |
+| `visibility.test.mjs` | `page-visible` on `visibilitychange` and when connecting hidden, and reopening an EGFX stream after a decoding error, in worker and main-thread modes. |
 
 ### Standalone, E2E, and benchmark scripts
 

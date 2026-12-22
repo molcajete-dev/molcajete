@@ -399,7 +399,7 @@ impl Bridge {
                     files.event(event, self.writer.buffer());
                 }
             }
-            ClientEvent::Ack { stream, status } => {
+            ClientEvent::Ack { stream, status, .. } => {
                 if let Some(files) = &mut self.files {
                     files.ack(stream, status);
                 }

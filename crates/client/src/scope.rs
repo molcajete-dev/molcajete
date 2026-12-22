@@ -78,3 +78,18 @@ pub fn device_pixel_ratio() -> Option<f64> {
         .map(|w| w.device_pixel_ratio())
         .filter(|r| *r > 0.0)
 }
+
+/// An error thrown by the browser, as `name: message`.
+pub fn describe_error(err: &JsValue) -> String {
+    let text = |key: &str| {
+        js_sys::Reflect::get(err, &key.into())
+            .ok()
+            .and_then(|value| value.as_string())
+            .filter(|value| !value.is_empty())
+    };
+    match (text("name"), text("message")) {
+        (Some(name), Some(message)) => format!("{name}: {message}"),
+        (Some(text), None) | (None, Some(text)) => text,
+        (None, None) => format!("{err:?}"),
+    }
+}

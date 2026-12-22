@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use molcajete_protocol::camera::{self, CameraCodec};
 use molcajete_protocol::video::VideoCodec;
-use molcajete_protocol::{Instruction, InstructionBuilder, Status, apply_time, refresh};
+use molcajete_protocol::{
+    Instruction, InstructionBuilder, Status, apply_time, page_visible, refresh,
+};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 use tracing::info;
@@ -22,6 +24,9 @@ use crate::handshake::ClientInfo;
 use crate::io::{GuacReader, GuacWriter, Output};
 use crate::resume::{Attach, Control};
 use crate::video::VideoEncoders;
+
+/// Characters kept of the message of an `ack`.
+const MAX_ACK_MESSAGE: usize = 200;
 
 /// Input from the Guacamole client, already decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +71,12 @@ pub enum ClientEvent {
     Ack {
         stream: i32,
         status: Status,
+        /// What the client says about it, for the log.
+        message: String,
     },
+    /// The client's page is hidden, or visible again
+    /// ([`molcajete_protocol::page_visible`]).
+    PageVisible(bool),
     /// File transfer (see [`crate::files`]), for sessions that accept it.
     File(FileEvent),
     /// Inbound microphone stream (`audio`/`blob`/`end`), when enabled.
@@ -238,9 +248,11 @@ impl InputDecoder {
             "ack" => Some(ClientEvent::Ack {
                 stream: int(0)? as i32,
                 status: Status::parse(ins.arg(2))?,
+                message: ins.arg(1).chars().take(MAX_ACK_MESSAGE).collect(),
             }),
             "disconnect" => Some(ClientEvent::Disconnect),
             refresh::OPCODE => Some(ClientEvent::Refresh),
+            page_visible::OPCODE => page_visible::parse(ins.arg(0)).map(ClientEvent::PageVisible),
             "clipboard" => {
                 let stream = int(0)? as i32;
                 if !self.may_open(stream, out) {
@@ -789,6 +801,39 @@ mod tests {
             Some(ClientEvent::Refresh)
         );
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn page_visibility_is_an_event() {
+        let mut d = InputDecoder::default();
+        let mut out = Output::text();
+        for visible in [false, true] {
+            assert_eq!(
+                d.decode(&ins(&page_visible::instruction(visible)), &mut out),
+                Some(ClientEvent::PageVisible(visible))
+            );
+        }
+        assert_eq!(d.decode(&ins("12.page-visible,1.7;"), &mut out), None);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn the_message_of_an_ack_is_kept_up_to_a_length() {
+        let mut d = InputDecoder::default();
+        let mut out = Output::text();
+        let ack = InstructionBuilder::new("ack")
+            .arg(3)
+            .str_arg(&"가".repeat(MAX_ACK_MESSAGE + 1))
+            .arg(Status::CLIENT_BAD_TYPE.code())
+            .finish();
+        assert_eq!(
+            d.decode(&ins(&ack), &mut out),
+            Some(ClientEvent::Ack {
+                stream: 3,
+                status: Status::CLIENT_BAD_TYPE,
+                message: "가".repeat(MAX_ACK_MESSAGE),
+            })
+        );
     }
 
     #[test]
