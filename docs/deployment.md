@@ -43,8 +43,10 @@ docker build --target gateway -t molcajete-gateway:local .
 docker build --target daemon  -t molcajeted:local .
 ```
 
+Anyone who distributes an image built this way also has to provide the source of its GPL packages, `ffmpeg` among them. `scripts/image-sources.py` collects the Debian source packages of an image; see [Development](development.md#licenses).
+
 Image build details (`Dockerfile`):
-- Build toolchain defaults: `RUST_VERSION=1.94`, `DEBIAN_SUITE=trixie`, `BUN_VERSION=1.4.0`, `WASM_BINDGEN_VERSION=0.2.130`.
+- Build toolchain defaults: `RUST_VERSION=1.94`, `DEBIAN_SUITE=trixie`, `BUN_VERSION=1.4.0`, `WASM_BINDGEN_VERSION=0.2.130`, `CARGO_ABOUT_VERSION=0.9.3`.
 - Default Cargo profile: `CARGO_PROFILE=release`. Pass `--build-arg CARGO_PROFILE=profiling` to keep line tables for `pprof` CPU flamegraph symbolization.
 - `gateway` compiles with `--features embed-web`, works from `/etc/molcajete`, and starts with built-in defaults if `gateway.toml` is not mounted.
 - Both images run on `debian:trixie-slim` as uid `10001` (`molcajete`) under `tini` as PID 1, default `MOLCAJETE_LOG_FORMAT=json`, and stop cleanly on `SIGTERM`.

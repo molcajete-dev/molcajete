@@ -1,0 +1,21 @@
+Third-party Rust crates
+=======================
+
+The software this file comes with contains the crates below, on one or more
+platforms. The source of each one is at the address given next to it. This
+includes the crates under the Mozilla Public License 2.0 and the Common
+Development and Distribution License 1.0, whose source is available under
+those licenses.
+
+{{#each licenses}}
+-------------------------------------------------------------------------------
+{{{name}}} ({{{id}}})
+
+Used by:
+{{#each used_by}}
+  - {{{crate.name}}} {{{crate.version}}}: {{#if crate.repository}}{{{crate.repository}}}{{else}}https://crates.io/crates/{{{crate.name}}}/{{{crate.version}}}{{/if}}{{#if crate.source}} ({{{crate.source}}}){{/if}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

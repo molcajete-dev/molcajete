@@ -20,6 +20,19 @@ Bundled fonts (crates/daemon/assets/fonts) keep their own licenses:
   - Noto Emoji: Copyright 2013 Google LLC, SIL Open Font License 1.1 (see
     OFL-NotoEmoji.txt)
 
+The license notices of the third-party Rust crates and npm packages in the
+binaries are in the licenses/ directory of the release archives and in
+/usr/share/doc/molcajete/ of the container images. This software is based in
+part on the work of the Independent JPEG Group.
+
+The container images also contain Debian packages under their own licenses,
+among them the GNU GPL and LGPL; see /usr/share/doc/<package>/copyright. The
+molcajeted image includes ffmpeg with libx264 and libx265 (GPL), which
+molcajeted runs as a separate program. The matching source packages are
+attached to the release of the same version as
+molcajete-v<version>-image-sources.tar:
+https://github.com/molcajete-dev/molcajete/releases
+
 Apache, Apache Guacamole and Guacamole are trademarks of The Apache Software
 Foundation. This project is not affiliated with or endorsed by The Apache
 Software Foundation.

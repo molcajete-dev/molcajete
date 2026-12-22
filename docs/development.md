@@ -52,6 +52,24 @@ Set `MOLCAJETE_GATEWAY` when running `bun run dev` if the gateway is not on `htt
 - `I18nProvider` (`web/src/i18n/I18nProvider.tsx`) syncs the active locale (`localStorage` key `molcajete.locale`, defaulting to `navigator.languages` / `navigator.language`) with `<html lang>` and `@astryxdesign/core/i18n`'s `InternationalizationProvider` (loading `@astryxdesign/core/locales/ko-KR.generated.js` for Korean).
 - To add a new locale: create `web/src/i18n/locales/<tag>/`, register it in `SUPPORTED_LOCALES` and `CATALOGS` in `web/src/i18n/index.ts`, load Astryx's matching `@astryxdesign/core/locales/<tag>.generated.js` catalog in `web/src/i18n/I18nProvider.tsx`, add it to `web/src/i18n/i18n.test.ts`, and run `(cd web && bun run check)`.
 
+## Licenses
+
+`scripts/licenses.sh <dir> [<web dist>]` collects the notices that ship with the images and archives: `LICENSE`, `NOTICE`, the font licenses and the notices of the Rust crates and, when given the built web UI, of the npm packages. It needs `cargo-about`:
+
+```sh
+cargo install cargo-about --version 0.9.3 --locked --features cli
+scripts/build-web.sh
+scripts/licenses.sh licenses web/dist
+```
+
+It fails, and so does CI, when a crate has a license that is not in `accepted` in `about.toml`. Review what the license asks for, then add it.
+
+`scripts/image-sources.py` collects the Debian source packages of container images into one archive (about 1.2 GB for a release). The `Image sources` workflow runs it for every release and attaches the result; it can also be started by hand for the tag of an earlier release.
+
+```sh
+scripts/image-sources.py --output sources.tar ghcr.io/molcajete-dev/molcajeted:latest
+```
+
 ## Checks and CI
 
 CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`:
