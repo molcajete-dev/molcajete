@@ -158,6 +158,65 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_right_after_the_page_is_shown_does_not_count() {
+        let mut recovery = Recovery::new();
+        let mut now = Instant::now();
+        for _ in 0..10 {
+            recovery.page_hidden(now);
+            now += Duration::from_secs(5);
+            assert_eq!(recovery.page_shown(now), Action::Wait);
+            now += Duration::from_millis(500);
+            assert_eq!(recovery.failed(now, true), Action::Restart);
+            recovery.settled();
+            now += Duration::from_secs(3);
+        }
+    }
+
+    #[test]
+    fn a_failure_just_before_the_page_is_hidden_does_not_count() {
+        let mut recovery = Recovery::new();
+        let mut now = Instant::now();
+        for _ in 0..10 {
+            assert_eq!(recovery.failed(now, true), Action::Restart);
+            now += Duration::from_millis(400);
+            recovery.page_hidden(now);
+            recovery.settled();
+            now += Duration::from_secs(5);
+            assert_eq!(recovery.page_shown(now), Action::Wait);
+            now += GRACE + Duration::from_secs(1);
+        }
+    }
+
+    #[test]
+    fn a_decoder_that_goes_on_failing_after_the_page_is_shown_is_given_up() {
+        let mut recovery = Recovery::new();
+        let now = Instant::now();
+        recovery.page_hidden(now);
+        assert_eq!(recovery.page_shown(now), Action::Wait);
+        // Only the first one is put down to the background.
+        for _ in 0..=MAX_RESTARTS {
+            assert_eq!(recovery.failed(now, true), Action::Restart);
+            recovery.settled();
+        }
+        assert_eq!(recovery.failed(now, true), Action::GiveUp);
+    }
+
+    #[test]
+    fn a_failure_long_before_the_page_is_hidden_counts() {
+        let mut recovery = Recovery::new();
+        let mut now = Instant::now();
+        for _ in 0..MAX_RESTARTS {
+            assert_eq!(recovery.failed(now, true), Action::Restart);
+            recovery.settled();
+            now += GRACE + Duration::from_secs(1);
+            recovery.page_hidden(now);
+            assert_eq!(recovery.page_shown(now), Action::Wait);
+            now += GRACE + Duration::from_secs(1);
+        }
+        assert_eq!(recovery.failed(now, true), Action::GiveUp);
+    }
+
+    #[test]
     fn failures_far_apart_do_not_add_up() {
         let mut recovery = Recovery::new();
         let mut now = Instant::now();
