@@ -183,7 +183,7 @@ Main-thread WebGL was slower than stock 2D `<canvas>` because Chromium uploads C
 ### Future work (untracked)
 
 1. **Daemon protocols & IronRDP**: Telnet and Kubernetes in `molcajeted`; SSH agent forwarding, italics, and color emoji; RDP RemoteApp, AAC/Opus audio, Kerberos, and bulk compression; H.264 and interactive NLA credential prompts in IronRDP's web client.
-2. **Input**: Desktop touch/multi-touch and on-screen keyboard; function keys in the terminal key bar.
+2. **Input**: Desktop touch/multi-touch and on-screen keyboard.
 3. **Gateway**: TLS between gateway and `molcajeted`, HTTP tunnel fallback, ephemeral connections bundled with one-time tickets, general per-IP API/tunnel rate limiting, and external secret stores (Vault / OpenBao).
 4. **Recordings**: Keyframe checkpoints for instant backward seeks, audio recording/playback, keystroke inspection UI, and standalone `molcajeted` recording.
 5. **Renderer & encoding**: WebGPU backend (`copyExternalImageToTexture` / `importExternalTexture`), batched solid fills, offloading frame building off the session task, adaptive link-rate pacing, lossy WebP, GPU shader palette expansion for indexed `zimage`, and client→server binary upload/clipboard streams.

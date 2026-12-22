@@ -1,5 +1,14 @@
 import {describe, expect, test} from 'bun:test';
-import {KEYSYM, SYMBOLS, isKeyboardOpen, nextHold, showsDesktopKeyBar, showsKeyBar} from './keyBar';
+import {
+  FUNCTION_KEYS,
+  KEYSYM,
+  SYMBOLS,
+  isKeyboardOpen,
+  nextHold,
+  showsDesktopKeyBar,
+  showsFunctionKeys,
+  showsKeyBar,
+} from './keyBar';
 
 describe('session key bar', () => {
   test('a tap holds a modifier for one key, the next locks it, the third lets go', () => {
@@ -30,6 +39,21 @@ describe('session key bar', () => {
     expect(isKeyboardOpen(852 - 336, 852)).toBe(true);
     // On its side, with the keyboard taking most of the height.
     expect(isKeyboardOpen(393 - 200, 393)).toBe(true);
+  });
+
+  test('offers F1 to F12 with their keysyms', () => {
+    expect(FUNCTION_KEYS).toHaveLength(12);
+    expect(FUNCTION_KEYS[0]).toEqual({label: 'F1', keysym: 0xffbe});
+    expect(FUNCTION_KEYS[11]).toEqual({label: 'F12', keysym: 0xffc9});
+  });
+
+  test('takes the row that fills most of the bar as the one in view', () => {
+    expect(showsFunctionKeys(0, 36)).toBe(false);
+    expect(showsFunctionKeys(18, 36)).toBe(false);
+    expect(showsFunctionKeys(19, 36)).toBe(true);
+    expect(showsFunctionKeys(36, 36)).toBe(true);
+    // Not laid out yet.
+    expect(showsFunctionKeys(0, 0)).toBe(false);
   });
 
   test('sends the keysyms terminals and desktops expect', () => {

@@ -47,7 +47,7 @@ Connection managers and administrators configure connections under *Connections*
   - *Read-only* (`read-only`): blocks keyboard, pointer, touch, and client clipboard input (implies `disable-paste`).
   - *Block copying from the remote side* (`disable-copy`) and *Block pasting into the remote side* (`disable-paste`): enforced by the daemon and reflected in the session menu.
   - **RDP clipboard line endings** (`normalize-clipboard`, under *Network & advanced*): `molcajeted` defaults to `windows` (CRLF toward Windows, LF toward the browser); `unix` keeps LF both ways; `preserve` (stock `guacd`'s default) passes text verbatim.
-  - **Desktop key bar** (`desktop-key-bar`): for VNC/RDP, shows the bottom modifier and navigation bar (`Cmd`, `Ctrl`, `Alt`, `Shift`, `Esc`, `Tab`, arrows, `Home`, `End`, `PgUp`, `PgDn`, `Del`) by default when enabled.
+  - **Desktop key bar** (`desktop-key-bar`): for VNC/RDP, shows the bottom modifier and navigation bar (`Cmd`, `Ctrl`, `Alt`, `Shift`, `Esc`, `Tab`, arrows, `Home`, `End`, `PgUp`, `PgDn`, `Del`, and `F1` to `F12` on a second row) by default when enabled.
 - **Daemon override** (*Network & advanced → Daemon override* and *Handshake timeout*): routes an individual connection to a specific `molcajeted` or stock `guacd` host/port with a custom handshake wait (`1–3600` s) instead of the gateway defaults.
 
 Deleting a connection removes it from the list immediately; already-open tunnels continue until closed, and existing recordings are preserved.

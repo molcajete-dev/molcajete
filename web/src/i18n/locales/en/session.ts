@@ -201,6 +201,8 @@ export const enSession = {
   'session.keyBar.openLink': 'Open',
   'session.keyBar.terminalKeys': 'Terminal keys',
   'session.keyBar.desktopKeys': 'Desktop keys',
+  'session.keyBar.functionKeys': 'Function keys',
+  'session.keyBar.rows': 'Key rows',
   'session.keyBar.paste': 'Paste',
   'session.keyBar.hideKeyboard': 'Hide keyboard',
   'session.keyBar.showKeyboard': 'Show keyboard',
