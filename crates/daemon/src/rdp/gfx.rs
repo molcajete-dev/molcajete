@@ -1660,6 +1660,8 @@ impl Pipeline {
         channel_id: u32,
     ) -> Option<(Vec<DvcMessage>, Option<PassthroughTransition>)> {
         match &mut self.mode {
+            // Already asked for: the confirmation starts the stream anew.
+            PipelineMode::Passthrough(state) if state.resetting => None,
             PipelineMode::Passthrough(state) => {
                 if let Some(replies) = state.prepare_protocol_reset() {
                     Some((replies, None))
@@ -2928,6 +2930,41 @@ mod tests {
         let mut disp = display(64, 48);
         res.frames.expect("server decoded frames").draw(&mut disp);
         assert_eq!(pixel(&disp, 4, 4), [10, 200, 30]);
+    }
+
+    /// A client that lost its decoder and one that attaches may both ask for
+    /// a reset before the server has confirmed the first.
+    #[test]
+    fn a_second_reset_request_waits_for_the_first_one() {
+        let mut channel = GraphicsChannel::new(None, Arc::new(AtomicBool::new(true)));
+        let mut decoded = channel.take_decoded().expect("results");
+        channel.start(CHANNEL).expect("start");
+        let confirm = zgfx::wrap_uncompressed(
+            &encode_vec(&GfxPdu::CapabilitiesConfirm(
+                CapabilitiesConfirmPdu::from_typed(&CapabilitySet::V10_7 {
+                    flags: CapabilitiesV107Flags::SMALL_CACHE,
+                }),
+            ))
+            .unwrap(),
+        );
+        channel.process(CHANNEL, &confirm).expect("process");
+        let first = decoded.blocking_recv().expect("confirmed");
+        assert_eq!(first.transition, Some(PassthroughTransition::Active));
+
+        channel.request_protocol_reset();
+        channel.request_protocol_reset();
+        let reset = decoded.blocking_recv().expect("reset");
+        assert_eq!(reset.transition, None);
+        assert!(matches!(
+            decode(reset.replies.expect("advertise")).as_slice(),
+            [GfxPdu::CapabilitiesAdvertise(_)]
+        ));
+
+        // The next thing to happen is the confirmation, not a switch to
+        // decoding on the server side.
+        channel.process(CHANNEL, &confirm).expect("process");
+        let second = decoded.blocking_recv().expect("confirmed again");
+        assert_eq!(second.transition, Some(PassthroughTransition::Active));
     }
 
     #[test]
