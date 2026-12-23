@@ -109,24 +109,55 @@ export function useKeyboardOpen(
   return isEnabled && open;
 }
 
+/** How far the two viewports' widths may be apart in one layout, for a scrollbar. */
+const WIDTH_TOLERANCE = 32;
+
+export type ViewportGeometry = {
+  /** `window.visualViewport`. */
+  visual: {offsetTop: number; width: number; height: number; scale: number};
+  windowWidth: number;
+  windowHeight: number;
+};
+
+/**
+ * The part of the window that is in view, or `null` when the layout of the
+ * page is right as it is. A height taken from here stays until the next event
+ * of the viewport, while the width follows every layout. So it is taken only
+ * while something covers a part of the window: a page laid out in the other
+ * orientation before the event would have the width of one and the height of
+ * the other.
+ */
+export function coveredFrame({visual, windowWidth, windowHeight}: ViewportGeometry): VisibleFrame | null {
+  // A pinch-zoomed page shows a magnified part of itself, not what a
+  // keyboard left over.
+  if (Math.abs(visual.scale - 1) > 0.01) return null;
+  // Still from before the window was turned.
+  if (Math.abs(visual.width - windowWidth) > WIDTH_TOLERANCE) return null;
+  const top = Math.round(visual.offsetTop);
+  if (top === 0 && Math.abs(visual.height - windowHeight) < 1) return null;
+  return {top, height: Math.floor(visual.height)};
+}
+
 function subscribe(notify: () => void) {
   const viewport = window.visualViewport;
   if (!viewport) return () => {};
   viewport.addEventListener('resize', notify);
   viewport.addEventListener('scroll', notify);
+  // The window may get its size after the visual viewport.
+  window.addEventListener('resize', notify);
   return () => {
     viewport.removeEventListener('resize', notify);
     viewport.removeEventListener('scroll', notify);
+    window.removeEventListener('resize', notify);
   };
 }
 
 /** The frame as one value, so that an unchanged frame is an unchanged snapshot. */
 function snapshot(): string {
-  const viewport = window.visualViewport;
-  // A pinch-zoomed page shows a magnified part of itself, not what a
-  // keyboard left over.
-  if (!viewport || Math.abs(viewport.scale - 1) > 0.01) return '';
-  return `${Math.round(viewport.offsetTop)}:${Math.floor(viewport.height)}`;
+  const visual = window.visualViewport;
+  if (!visual) return '';
+  const frame = coveredFrame({visual, windowWidth: window.innerWidth, windowHeight: window.innerHeight});
+  return frame ? `${frame.top}:${frame.height}` : '';
 }
 
 /**
