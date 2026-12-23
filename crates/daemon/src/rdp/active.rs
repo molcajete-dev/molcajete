@@ -1921,6 +1921,18 @@ mod tests {
     }
 
     #[test]
+    fn a_size_is_kept_only_when_no_other_one_is_under_way() {
+        let (landscape, portrait) = ((2732, 1878), (2048, 2562));
+        assert!(keeps_size(landscape, landscape, None));
+        assert!(keeps_size(landscape, landscape, Some(landscape)));
+        // The server was asked for portrait and has not answered yet.
+        assert!(!keeps_size(landscape, landscape, Some(portrait)));
+        assert!(!keeps_size(portrait, landscape, None));
+        // Asked for before, but the desktop has another size.
+        assert!(!keeps_size(portrait, landscape, Some(portrait)));
+    }
+
+    #[test]
     fn a_hidden_page_leaves_only_a_pending_scale() {
         let due = tokio::time::Instant::now();
         let pending = || PendingResize {
