@@ -1,5 +1,5 @@
 import {describe, expect, test} from 'bun:test';
-import {nextKeyboardState, type KeyboardBaseline} from './useVisibleFrame';
+import {coveredFrame, nextKeyboardState, type KeyboardBaseline} from './useVisibleFrame';
 
 describe('on-screen keyboard detection', () => {
   test('detects visual viewport shrink (iOS Safari and modern Android Chrome)', () => {
@@ -165,5 +165,41 @@ describe('on-screen keyboard detection', () => {
       isInputFocused: true,
     });
     expect(desktop.open).toBe(false);
+  });
+});
+
+describe('the part of the window in view', () => {
+  const landscape = {offsetTop: 0, width: 1366, height: 992, scale: 1};
+
+  test('leaves the size to the layout while nothing is covered', () => {
+    expect(coveredFrame({visual: landscape, windowWidth: 1366, windowHeight: 992})).toBeNull();
+    // A fraction of a pixel is rounding.
+    const fraction = {...landscape, height: 991.6};
+    expect(coveredFrame({visual: fraction, windowWidth: 1366, windowHeight: 992})).toBeNull();
+  });
+
+  test('is what an on-screen keyboard leaves over', () => {
+    const visual = {...landscape, height: 588.4};
+    expect(coveredFrame({visual, windowWidth: 1366, windowHeight: 992})).toEqual({top: 0, height: 588});
+    // Safari scrolls the visual viewport to the focused input.
+    const scrolled = {...visual, offsetTop: 120.3};
+    expect(coveredFrame({visual: scrolled, windowWidth: 1366, windowHeight: 992})).toEqual({
+      top: 120,
+      height: 588,
+    });
+    // A classic scrollbar takes its part of the width.
+    const narrower = {...visual, width: 1351};
+    expect(coveredFrame({visual: narrower, windowWidth: 1366, windowHeight: 992})?.height).toBe(588);
+  });
+
+  test('ignores a visual viewport from before the window was turned', () => {
+    expect(coveredFrame({visual: landscape, windowWidth: 1024, windowHeight: 1334})).toBeNull();
+    const portrait = {...landscape, width: 1024, height: 1334};
+    expect(coveredFrame({visual: portrait, windowWidth: 1366, windowHeight: 992})).toBeNull();
+  });
+
+  test('ignores a pinch-zoomed page', () => {
+    const zoomed = {offsetTop: 80, width: 683, height: 496, scale: 2};
+    expect(coveredFrame({visual: zoomed, windowWidth: 1366, windowHeight: 992})).toBeNull();
   });
 });
