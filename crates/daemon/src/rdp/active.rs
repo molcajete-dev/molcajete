@@ -123,6 +123,9 @@ pub struct Session<'a> {
     /// ([`Session::update_display_suppression`]).
     updates_suppressed: bool,
     resize: Option<PendingResize>,
+    /// The last size the server was asked for. The desktop keeps the one it
+    /// had until the server has answered.
+    asked_size: Option<(u32, u32)>,
     /// Starts as the connection's `resize-method`; the client can change it
     /// (`argv`).
     resize_method: ResizeMethod,
@@ -324,6 +327,7 @@ impl<'a> Session<'a> {
             suppress_output_support: result.suppress_output_support,
             updates_suppressed: false,
             resize: None,
+            asked_size: None,
             resize_method: settings.resize_method,
             dpi: settings.dpi,
             client_dpi: info.dpi,
@@ -1682,7 +1686,9 @@ impl<'a> Session<'a> {
             return;
         }
         let (width, height) = MonitorLayoutEntry::adjust_display_size(width, height);
-        if self.resize.is_none() && (width, height) == self.current_size() {
+        if self.resize.is_none()
+            && keeps_size((width, height), self.current_size(), self.asked_size)
+        {
             return;
         }
         self.resize = Some(PendingResize {
@@ -1727,7 +1733,8 @@ impl<'a> Session<'a> {
             }
             Some(true) => {
                 let scale = settings::desktop_scale_factor(self.dpi);
-                if (pending.width, pending.height) == self.current_size() && scale == self.scale {
+                let size = (pending.width, pending.height);
+                if keeps_size(size, self.current_size(), self.asked_size) && scale == self.scale {
                     return Ok(());
                 }
                 if let Some(frame) =
@@ -1741,12 +1748,20 @@ impl<'a> Session<'a> {
                         "requesting desktop layout"
                     );
                     self.write_rdp(&frame?, WriteCause::Other).await?;
+                    self.asked_size = Some(size);
                     self.scale = scale;
                 }
             }
         }
         Ok(())
     }
+}
+
+/// Whether the desktop, `current` now, stays at `size` without asking the
+/// server: it has that size, and the server was `asked` for no other one that
+/// it may still be about to apply.
+fn keeps_size(size: (u32, u32), current: (u32, u32), asked: Option<(u32, u32)>) -> bool {
+    size == current && asked.is_none_or(|asked| asked == size)
 }
 
 /// Whether the PDU that produced `outputs` ended a frame of the server.

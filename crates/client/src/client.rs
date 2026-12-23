@@ -300,6 +300,9 @@ pub struct Inner {
     cursor_density: f64,
     auto_resize: bool,
     pending_resize: Option<(u32, u32)>,
+    /// The last size asked for on this connection. The display keeps the one
+    /// it had until the server has answered.
+    requested_size: Option<(u32, u32)>,
     /// Whether the page is visible. A hidden page asks for no size.
     page_visible: bool,
     /// Draw to the canvas as soon as something changed instead of in the
@@ -596,6 +599,7 @@ impl Inner {
                 cursor_density: 1.0,
                 auto_resize: true,
                 pending_resize: None,
+                requested_size: None,
                 page_visible: true,
                 early_composite: false,
                 raf_pending: false,
@@ -875,6 +879,7 @@ impl Inner {
         self.reset_display = true;
         self.parser = Some(Parser::new());
         self.last_sync_ack = None;
+        self.requested_size = None;
         self.counters = Counters::default();
         // The next display may be no terminal.
         self.set_text_cursor(None);
@@ -2709,12 +2714,18 @@ impl Inner {
         let w = (self.viewport.0 * self.dpr).round() as u32;
         let h = (self.viewport.1 * self.dpr).round() as u32;
         if w >= 64 && h >= 64 {
-            if (w, h) == self.display_size() {
+            if self.keeps_size((w, h)) {
                 self.pending_resize = None;
             } else {
                 self.pending_resize = Some((w, h));
             }
         }
+    }
+
+    /// Whether the display has `size` and no other one was asked for since,
+    /// which the server may still be about to apply.
+    fn keeps_size(&self, size: (u32, u32)) -> bool {
+        size == self.display_size() && self.requested_size.is_none_or(|asked| asked == size)
     }
 
     fn update_scale(&mut self) {
@@ -2919,9 +2930,10 @@ impl Inner {
         let t = now();
         if self.is_connected() {
             if let Some((w, h)) = self.pending_resize.take()
-                && (w, h) != self.display_size()
+                && !self.keeps_size((w, h))
             {
                 self.send_size(w, h);
+                self.requested_size = Some((w, h));
             }
             if t - self.last_nop >= 5000.0 {
                 self.last_nop = t;
