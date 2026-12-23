@@ -903,12 +903,14 @@ impl<'a> Session<'a> {
         }
         self.page_hidden = !visible;
         debug!(visible, "client page visibility");
+        let now = Instant::now();
         if !visible {
             self.drop_pending_size();
+            self.recovery.page_hidden(now);
         }
         if visible
             && self.passthrough_active
-            && self.recovery.page_shown() == recovery::Action::Restart
+            && self.recovery.page_shown(now) == recovery::Action::Restart
         {
             self.restart_passthrough();
         }
