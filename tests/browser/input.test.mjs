@@ -635,7 +635,24 @@ for (const mode of ["worker", "main"]) {
   await resizeContainer(200, 200);
   await page.evaluate(() => window.session.call("debug_feed", "4.size,1.0,3.200,3.200;4.sync,1.1;"));
   await page.waitForFunction(() => document.querySelector("canvas").getBoundingClientRect().height === 200);
+
+  // The display keeps its size until the server has answered. A window that
+  // is back at that size by then asks for it again, or the remote desktop
+  // would keep the size in between.
+  const untilSent = (w, h) =>
+    page.waitForFunction(([w, h]) => window.sizes.some((s) => s[0] === w && s[1] === h), [w, h]);
+  await untilSent(200, 200);
+  await receive(["nop"]);
   await page.evaluate(() => (window.sizes = []));
+  await resizeContainer(150, 200);
+  await untilSent(150, 200);
+  assert.deepEqual(
+    await sizes(() => resizeContainer(200, 200)),
+    [[200, 200]],
+    `${mode}: a window back at the display's size takes its last request back`,
+  );
+  await receive(["size", 0, 150, 200], ["sync", 2, 1], ["size", 0, 200, 200], ["sync", 3, 1]);
+  assert.deepEqual(await sizes(() => {}), [], `${mode}: and sends nothing more once the server has followed`);
 
   // A hidden page does not resize the remote desktop: iPadOS lays a page
   // that goes to the background out in both orientations for its app
