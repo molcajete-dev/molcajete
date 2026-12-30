@@ -775,6 +775,30 @@ mod tests {
             })
         );
         assert_eq!(
+            d.decode(&ins(&wheel::instruction(15, 25, -33, 120)), &mut out),
+            Some(ClientEvent::Wheel {
+                x: 15,
+                y: 25,
+                dx: -33,
+                dy: 120,
+            })
+        );
+        assert_eq!(
+            d.decode(&ins(&wheel::instruction(15, 25, 5000, -5000)), &mut out),
+            Some(ClientEvent::Wheel {
+                x: 15,
+                y: 25,
+                dx: wheel::MAX_UNITS,
+                dy: -wheel::MAX_UNITS,
+            })
+        );
+        assert_eq!(
+            d.decode(&ins(&wheel::instruction(15, 25, 0, 0)), &mut out),
+            None
+        );
+        assert_eq!(d.decode(&ins("5.wheel,2.10,2.20,2.30;"), &mut out), None);
+        assert_eq!(d.decode(&ins("5.wheel,2.10,2.20,1.x,1.1;"), &mut out), None);
+        assert_eq!(
             d.decode(&ins("3.key,5.65293,1.1;"), &mut out),
             Some(ClientEvent::Key {
                 keysym: 0xFF0D,

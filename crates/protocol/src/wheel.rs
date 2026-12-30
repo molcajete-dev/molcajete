@@ -57,3 +57,31 @@ pub fn instruction(x: i32, y: i32, dx: i32, dy: i32) -> String {
         .arg(dy)
         .finish()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse_all;
+
+    #[test]
+    fn announces_and_parses_support() {
+        for supported in [false, true] {
+            let parsed = parse_all(&announce(supported)).unwrap();
+            assert_eq!(parsed.len(), 1);
+            assert_eq!(parsed[0].opcode, OPCODE);
+            assert_eq!(parse_announce(parsed[0].arg(0)), Some(supported));
+        }
+        assert_eq!(parse_announce(""), None);
+        assert_eq!(parse_announce("2"), None);
+    }
+
+    #[test]
+    fn encodes_signed_wheel_instruction() {
+        let encoded = instruction(120, 240, -33, 120);
+        assert_eq!(encoded, "5.wheel,3.120,3.240,3.-33,3.120;");
+        let parsed = parse_all(&encoded).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].opcode, OPCODE);
+        assert_eq!(parsed[0].args, ["120", "240", "-33", "120"]);
+    }
+}

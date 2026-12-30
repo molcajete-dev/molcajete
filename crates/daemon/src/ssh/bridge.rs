@@ -860,4 +860,25 @@ mod tests {
             b"\x1b[200~ls[201~\n\x1b[201~"
         );
     }
+
+    #[test]
+    fn wheel_steps_accumulate_and_reset_on_reversal() {
+        let mut pending = 0;
+        let line_step = molcajete_protocol::wheel::NOTCH / WHEEL_LINES;
+        assert_eq!(line_step, 40);
+        assert_eq!(take_wheel_steps(&mut pending, 20, line_step), 0);
+        assert_eq!(take_wheel_steps(&mut pending, 20, line_step), 1);
+        assert_eq!(take_wheel_steps(&mut pending, 120, line_step), 3);
+        // Reversing direction clears the previous remainder.
+        assert_eq!(take_wheel_steps(&mut pending, 30, line_step), 0);
+        assert_eq!(take_wheel_steps(&mut pending, -30, line_step), 0);
+        assert_eq!(take_wheel_steps(&mut pending, -10, line_step), -1);
+        // Mouse-reporting mode accumulates full 120-unit notches.
+        let mut reporting = 0;
+        let notch = molcajete_protocol::wheel::NOTCH;
+        assert_eq!(take_wheel_steps(&mut reporting, 60, notch), 0);
+        assert_eq!(take_wheel_steps(&mut reporting, 60, notch), 1);
+        assert_eq!(take_wheel_steps(&mut reporting, -240, notch), -2);
+        assert_eq!(take_wheel_steps(&mut reporting, 0, notch), 0);
+    }
 }

@@ -975,4 +975,20 @@ mod tests {
         let written = String::from_utf8(enc.take()).unwrap();
         assert_eq!(written, "4.sync,4.1000;");
     }
+
+    #[test]
+    fn excludes_wheel_instructions() {
+        let mut enc = Encoder::new(true, true);
+        let mut parser = molcajete_protocol::Parser::new();
+        parser.feed(b"5.wheel,1.1;4.sync,4.1000;");
+        while let Ok(Some(raw)) = parser.next_raw() {
+            enc.server_instruction(&raw, 1000);
+        }
+        parser.feed(b"5.wheel,2.10,2.20,2.30,3.-40;3.key,2.97,1.1;");
+        while let Ok(Some(raw)) = parser.next_raw() {
+            enc.client_instruction(&raw, 1001);
+        }
+        let written = String::from_utf8(enc.take()).unwrap();
+        assert_eq!(written, "4.sync,4.1000;3.key,2.97,1.1,4.1001;");
+    }
 }

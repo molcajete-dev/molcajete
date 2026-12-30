@@ -700,4 +700,18 @@ mod tests {
         assert_eq!(requests.retry(false, true), None);
         assert_eq!(requests.retry(true, true), Some(Ask::Whole));
     }
+
+    #[test]
+    fn wheel_accumulates_both_axes_and_resets_on_reversal() {
+        let mut wheel = super::VncWheel::default();
+        assert_eq!(wheel.push(60, 40), (0, 0));
+        assert_eq!(wheel.push(60, 80), (1, 1));
+        assert_eq!(wheel.push(-60, 100), (0, 0));
+        assert_eq!(wheel.push(-60, -40), (-1, 0));
+        assert_eq!(wheel.push(0, -80), (0, -1));
+        assert_eq!(wheel.push(240, -360), (2, -3));
+        assert_eq!(wheel.push(50, 50), (0, 0));
+        wheel.reset();
+        assert_eq!(wheel.push(70, 70), (0, 0));
+    }
 }

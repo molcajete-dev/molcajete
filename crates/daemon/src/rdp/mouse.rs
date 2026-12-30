@@ -196,4 +196,99 @@ mod tests {
         let events = m.update(8, 9, LEFT);
         assert_eq!(flags(&events), vec![PointerFlags::MOVE]);
     }
+
+    #[test]
+    fn wheel_maps_signs_and_passes_sub_notch_deltas() {
+        let mut m = Mouse::default();
+        m.update(10, 20, LEFT);
+        let events = m.wheel(10, 20, 15, 30);
+        assert_eq!(
+            events,
+            vec![
+                MousePdu {
+                    flags: PointerFlags::VERTICAL_WHEEL,
+                    number_of_wheel_rotation_units: -30,
+                    x_position: 10,
+                    y_position: 20,
+                },
+                MousePdu {
+                    flags: PointerFlags::HORIZONTAL_WHEEL,
+                    number_of_wheel_rotation_units: 15,
+                    x_position: 10,
+                    y_position: 20,
+                },
+            ]
+        );
+        // Reverse directions and ensure held button state is unchanged.
+        let events = m.wheel(10, 20, -1, -120);
+        assert_eq!(
+            events,
+            vec![
+                MousePdu {
+                    flags: PointerFlags::VERTICAL_WHEEL,
+                    number_of_wheel_rotation_units: 120,
+                    x_position: 10,
+                    y_position: 20,
+                },
+                MousePdu {
+                    flags: PointerFlags::HORIZONTAL_WHEEL,
+                    number_of_wheel_rotation_units: -1,
+                    x_position: 10,
+                    y_position: 20,
+                },
+            ]
+        );
+        assert_eq!(m.mask, LEFT);
+    }
+
+    #[test]
+    fn wheel_moves_first_when_unpositioned_or_position_changed() {
+        let mut m = Mouse::default();
+        let events = m.wheel(50, 60, 0, 120);
+        assert_eq!(
+            flags(&events),
+            vec![PointerFlags::MOVE, PointerFlags::VERTICAL_WHEEL]
+        );
+        assert_eq!((events[0].x_position, events[0].y_position), (50, 60));
+        assert_eq!(events[1].number_of_wheel_rotation_units, -120);
+        // Same position sends no redundant MOVE.
+        let events = m.wheel(50, 60, 120, 0);
+        assert_eq!(flags(&events), vec![PointerFlags::HORIZONTAL_WHEEL]);
+        // Changed position sends MOVE first.
+        let events = m.wheel(70, 80, -120, 0);
+        assert_eq!(
+            flags(&events),
+            vec![PointerFlags::MOVE, PointerFlags::HORIZONTAL_WHEEL]
+        );
+    }
+
+    #[test]
+    fn wheel_chunks_large_deltas_within_pdu_range() {
+        let mut m = Mouse::default();
+        m.update(0, 0, 0);
+        let vertical = m.wheel(0, 0, 0, 600);
+        assert_eq!(
+            vertical
+                .iter()
+                .map(|e| e.number_of_wheel_rotation_units)
+                .collect::<Vec<_>>(),
+            vec![-240, -240, -120]
+        );
+        for event in &vertical {
+            assert!(MousePdu::WHEEL_ROTATION_RANGE.contains(&event.number_of_wheel_rotation_units));
+        }
+
+        let horizontal = m.wheel(0, 0, 1200, 0);
+        assert_eq!(
+            horizontal
+                .iter()
+                .map(|e| e.number_of_wheel_rotation_units)
+                .collect::<Vec<_>>(),
+            vec![240, 240, 240, 240, 240]
+        );
+        for event in &horizontal {
+            assert!(MousePdu::WHEEL_ROTATION_RANGE.contains(&event.number_of_wheel_rotation_units));
+        }
+        assert!(m.wheel(0, 0, 0, 0).is_empty());
+    }
 }

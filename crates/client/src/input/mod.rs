@@ -1184,6 +1184,91 @@ mod tests {
         assert_eq!(w.push(-10.0, PIXELS), -1);
     }
 
+    fn wheel_units(w: &mut WheelAccumulator, events: &[(f64, u32)]) -> Vec<i32> {
+        events.iter().map(|&(d, m)| w.push_units(d, m)).collect()
+    }
+
+    #[test]
+    fn push_units_maps_discrete_notches_and_pages() {
+        let mut w = WheelAccumulator::default();
+        assert_eq!(
+            wheel_units(
+                &mut w,
+                &[
+                    (100.0, PIXELS),
+                    (120.0, PIXELS),
+                    (150.0, PIXELS),
+                    (200.0, PIXELS),
+                    (300.0, PIXELS),
+                    (-120.0, PIXELS),
+                ]
+            ),
+            [120, 120, 120, 240, 360, -120]
+        );
+        assert_eq!(
+            wheel_units(&mut w, &[(1.0, PAGES), (-1.0, PAGES), (2.0, PAGES)]),
+            [120, -120, 240]
+        );
+    }
+
+    #[test]
+    fn push_units_preserves_smooth_deltas_and_lines() {
+        let mut w = WheelAccumulator::default();
+        assert_eq!(w.push_units(4.0, PIXELS), 9);
+
+        let mut w = WheelAccumulator::default();
+        assert_eq!(wheel_units(&mut w, &[(15.0, PIXELS); 4]), [33, 34, 34, 34]);
+
+        // Sub-unit pixel deltas accumulate until they reach 1 unit.
+        let mut w = WheelAccumulator::default();
+        assert_eq!(wheel_units(&mut w, &[(0.3, PIXELS), (0.3, PIXELS)]), [0, 1]);
+
+        // Line mode converts 3 lines to 120 units (40 per line).
+        let mut w = WheelAccumulator::default();
+        assert_eq!(
+            wheel_units(&mut w, &[(1.0, LINES), (3.0, LINES), (-1.0, LINES)]),
+            [40, 120, -40]
+        );
+        // Firefox high-resolution line fractions (eighths of a 3-line notch).
+        let mut w = WheelAccumulator::default();
+        assert_eq!(wheel_units(&mut w, &[(0.375, LINES); 8]), [15; 8]);
+    }
+
+    #[test]
+    fn push_units_drops_remainder_on_notch_reversal_and_clamps() {
+        let mut w = WheelAccumulator::default();
+        // A discrete notch clears any prior smooth remainder.
+        assert_eq!(
+            wheel_units(&mut w, &[(0.3, PIXELS), (100.0, PIXELS), (0.3, PIXELS)]),
+            [0, 120, 0]
+        );
+        // Reversing direction clears the previous remainder immediately.
+        let mut w = WheelAccumulator::default();
+        assert_eq!(
+            wheel_units(&mut w, &[(0.3, PIXELS), (-0.3, PIXELS), (-0.3, PIXELS)]),
+            [0, 0, -1]
+        );
+        // Zero and non-finite inputs leave pending state untouched.
+        let mut w = WheelAccumulator::default();
+        assert_eq!(
+            wheel_units(
+                &mut w,
+                &[
+                    (0.3, PIXELS),
+                    (0.0, PIXELS),
+                    (f64::NAN, PIXELS),
+                    (0.3, PIXELS)
+                ]
+            ),
+            [0, 0, 0, 1]
+        );
+        // Large deltas clamp to MAX_UNITS.
+        assert_eq!(w.push_units(5000.0, PIXELS), MAX_UNITS);
+        assert_eq!(w.push_units(-5000.0, PIXELS), -MAX_UNITS);
+        assert_eq!(w.push_units(50.0, LINES), MAX_UNITS);
+        assert_eq!(w.push_units(-50.0, PAGES), -MAX_UNITS);
+    }
+
     #[test]
     fn dom_buttons() {
         assert_eq!(buttons_from_dom(1).0, MouseButtons::LEFT);

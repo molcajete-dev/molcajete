@@ -1003,6 +1003,25 @@ mod tests {
     }
 
     #[test]
+    fn wheel_announcement() {
+        let on = Instruction::new("wheel", ["1"]);
+        assert_eq!(
+            ServerInstruction::decode(&&on).unwrap(),
+            ServerInstruction::Wheel { supported: true }
+        );
+        let off = Instruction::new("wheel", ["0"]);
+        assert_eq!(
+            ServerInstruction::decode(&&off).unwrap(),
+            ServerInstruction::Wheel { supported: false }
+        );
+        let bad = Instruction::new("wheel", ["invalid"]);
+        assert_eq!(
+            ServerInstruction::decode(&&bad).unwrap(),
+            ServerInstruction::Wheel { supported: false }
+        );
+    }
+
+    #[test]
     fn unknown_opcodes_are_preserved() {
         let ins = Instruction::new("usbconnect", ["1"]);
         assert_eq!(
