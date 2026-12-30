@@ -391,6 +391,12 @@ pub enum ServerInstruction<'a> {
         frames: u32,
         apply_time: bool,
     },
+    /// Whether the server accepts high-resolution / horizontal `wheel`
+    /// instructions (molcajeted extension, [`crate::wheel`]). Stock guacd
+    /// never sends it.
+    Wheel {
+        supported: bool,
+    },
     /// Any opcode this decoder does not know about.
     Unknown {
         opcode: &'a str,
@@ -764,6 +770,9 @@ impl<'a> ServerInstruction<'a> {
                 foreground: d.s(5),
                 background: d.s(6),
             },
+            crate::wheel::OPCODE => S::Wheel {
+                supported: crate::wheel::parse_announce(d.s(0)).unwrap_or(false),
+            },
             other => S::Unknown { opcode: other },
         })
     }
@@ -990,6 +999,25 @@ mod tests {
                 fps: Some(30.0),
                 format: Some("h264"),
             }
+        );
+    }
+
+    #[test]
+    fn wheel_announcement() {
+        let on = Instruction::new("wheel", ["1"]);
+        assert_eq!(
+            ServerInstruction::decode(&&on).unwrap(),
+            ServerInstruction::Wheel { supported: true }
+        );
+        let off = Instruction::new("wheel", ["0"]);
+        assert_eq!(
+            ServerInstruction::decode(&&off).unwrap(),
+            ServerInstruction::Wheel { supported: false }
+        );
+        let bad = Instruction::new("wheel", ["invalid"]);
+        assert_eq!(
+            ServerInstruction::decode(&&bad).unwrap(),
+            ServerInstruction::Wheel { supported: false }
         );
     }
 

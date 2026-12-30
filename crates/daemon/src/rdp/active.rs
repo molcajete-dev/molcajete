@@ -400,6 +400,9 @@ impl<'a> Session<'a> {
         );
         self.set_cursor(&Cursor::arrow(self.scale));
         self.update_display_control();
+        self.writer
+            .buffer()
+            .push_str(&molcajete_protocol::wheel::announce(true));
         if self.audio_input.is_some() {
             AudioInputController::write_ready(self.writer.buffer());
         }
@@ -1305,6 +1308,18 @@ impl<'a> Session<'a> {
                     .collect();
                 self.send_input(events).await?;
             }
+            ClientEvent::Wheel { x, y, dx, dy } if !read_only => {
+                let max_x = i32::from(self.image.width().saturating_sub(1));
+                let max_y = i32::from(self.image.height().saturating_sub(1));
+                let (x, y) = (x.clamp(0, max_x) as u16, y.clamp(0, max_y) as u16);
+                let events = self
+                    .mouse
+                    .wheel(x, y, dx, dy)
+                    .into_iter()
+                    .map(FastPathInputEvent::MouseEvent)
+                    .collect();
+                self.send_input(events).await?;
+            }
             ClientEvent::Key { keysym, pressed } if !read_only => {
                 let events = self.keyboard.key(keysym, pressed);
                 self.send_input(events).await?;
@@ -1494,6 +1509,7 @@ impl<'a> Session<'a> {
         if let Some(available) = self.display_control.reported() {
             out.push_str(&display_control::instruction(available));
         }
+        out.push_str(&molcajete_protocol::wheel::announce(true));
         if let Some(audio) = &mut self.audio {
             audio.attach(&info.audio);
         }

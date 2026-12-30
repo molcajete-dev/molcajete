@@ -605,3 +605,66 @@ async fn exit_passthrough_clears_mirror_and_waits_for_real_pixels_before_sharing
         })
         .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wheel_announcement_and_forwarding_depend_on_read_only() {
+    let owner = Owner::register("$wheel", "rdp", ARGS);
+    owner
+        .run(async {
+            let shared = current().unwrap();
+            let mut inputs = owner_inputs(&shared);
+            let mut display = owner_display();
+            display.resize(64, 64, &mut Output::text());
+            display.put(0, 0, 64, 64, &noise(64, 64, 7));
+            display.flush(&mut Output::text());
+
+            let mut watcher = Peer::join("$wheel", true).await;
+            let wake = next_input(&mut inputs).await.expect("woken");
+            if let Some(ClientEvent::Sync {
+                timestamp,
+                received,
+            }) = InputDecoder::default().decode(&wake, &mut Output::text())
+            {
+                display.ack(timestamp, received);
+            }
+            let watcher_frame = watcher.frame().await;
+            assert!(
+                !watcher_frame.contains("5.wheel,1.1;"),
+                "read-only viewer must not receive wheel,1;: {watcher_frame}"
+            );
+            watcher
+                .send(&molcajete_protocol::wheel::instruction(10, 20, 30, -40))
+                .await;
+            assert!(next_input(&mut inputs).await.is_none());
+
+            let mut helper = Peer::join("$wheel", false).await;
+            let helper_frame = helper.frame().await;
+            assert!(
+                helper_frame.contains("5.wheel,1.1;"),
+                "interactive viewer must receive wheel,1;: {helper_frame}"
+            );
+            helper
+                .send(&molcajete_protocol::wheel::instruction(10, 20, 30, -40))
+                .await;
+            let mut decoder = InputDecoder::default();
+            let mut owed = Output::text();
+            let mut wheel_event = None;
+            while let Some(input) = next_input(&mut inputs).await {
+                if let Some(ev @ ClientEvent::Wheel { .. }) = decoder.decode(&input, &mut owed) {
+                    wheel_event = Some(ev);
+                    break;
+                }
+            }
+            assert_eq!(
+                wheel_event,
+                Some(ClientEvent::Wheel {
+                    x: 10,
+                    y: 20,
+                    dx: 30,
+                    dy: -40,
+                })
+            );
+            assert!(owed.is_empty(), "{owed}");
+        })
+        .await;
+}

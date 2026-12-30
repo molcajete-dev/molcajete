@@ -32,6 +32,7 @@
   html[data-session-view='true'],
   html[data-session-view='true'] body {
     background-color: #000000;
+    overscroll-behavior: none;
     -webkit-touch-callout: none;
     -webkit-user-select: none;
     user-select: none;

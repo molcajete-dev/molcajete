@@ -600,6 +600,11 @@ async fn run(
     if setup.video {
         session::enable_video(&mut display, info);
     }
+    if !read_only {
+        writer
+            .buffer()
+            .push_str(&molcajete_protocol::wheel::announce(true));
+    }
 
     // Changes taken into the display and not sent yet.
     let mut pending = false;
@@ -720,7 +725,12 @@ impl User<'_> {
             (Some(ClientEvent::Ack { stream, status, .. }), Some(display)) => {
                 display.stream_ack(stream, status, writer.buffer());
             }
-            (Some(ClientEvent::Mouse { .. } | ClientEvent::Key { .. }), _) if !self.read_only => {
+            (
+                Some(
+                    ClientEvent::Mouse { .. } | ClientEvent::Key { .. } | ClientEvent::Wheel { .. },
+                ),
+                _,
+            ) if !self.read_only => {
                 self.viewer.forward(ins.instruction).await;
             }
             (Some(ClientEvent::Clipboard(text)), _) if !self.read_only => {

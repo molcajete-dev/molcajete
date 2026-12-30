@@ -25,6 +25,7 @@ mod status;
 mod types;
 mod version;
 pub mod video;
+pub mod wheel;
 pub mod zimage;
 
 pub use instruction::{Instruction, InstructionBuilder, element_length, encode_element};

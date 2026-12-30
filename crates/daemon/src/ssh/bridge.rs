@@ -52,6 +52,8 @@ struct MouseState {
     pointer: Option<PointerKind>,
     /// Link under the pointer, as last told to the client.
     link: Option<Link>,
+    /// Sub-step remainder from high-resolution `wheel` events.
+    wheel_pending: i32,
 }
 
 /// Pointer images.
@@ -387,6 +389,7 @@ impl Bridge {
         match event {
             ClientEvent::Key { keysym, pressed } => self.key(keysym, pressed),
             ClientEvent::Mouse { x, y, mask } => self.pointer(x, y, mask),
+            ClientEvent::Wheel { x, y, dy, .. } => self.pointer_wheel(x, y, dy),
             ClientEvent::Size { width, height } => self.resize(width, height),
             ClientEvent::Argv { name, value } if name == "font-size" => self.set_font_size(&value),
             ClientEvent::Clipboard(text) if !self.settings.disable_paste => self.clipboard = text,
@@ -422,6 +425,7 @@ impl Bridge {
         self.mods = Modifiers::default();
         self.mouse.mask = 0;
         self.mouse.selecting = false;
+        self.mouse.wheel_pending = 0;
         self.display.detach();
         if let Some(files) = &mut self.files {
             files.detach();
@@ -437,6 +441,9 @@ impl Bridge {
         let info = attach.info();
         let title = self.title.as_deref().unwrap_or(&self.settings.hostname);
         session::send_name(self.writer.buffer(), title);
+        self.writer
+            .buffer()
+            .push_str(&molcajete_protocol::wheel::announce(true));
         session::attach_display(&mut self.display, info, self.writer.buffer());
         if let Some(files) = &mut self.files {
             files.attach(self.writer.buffer());
@@ -444,6 +451,7 @@ impl Bridge {
         // The new client knows of no link under its pointer.
         self.mouse.link = None;
         self.mouse.cell = None;
+        self.mouse.wheel_pending = 0;
         self.renderer.set_link(None);
         // Nor where the text cursor is.
         self.text_cursor = None;
@@ -507,7 +515,7 @@ impl Bridge {
         self.send(data);
     }
 
-    fn pointer(&mut self, x: i32, y: i32, mask: u32) {
+    fn cell_at(&self, x: i32, y: i32) -> (usize, usize, Side) {
         let m = self.renderer.metrics();
         let size = self.terminal.size();
         let (x, y) = (x.max(0) as u32, y.max(0) as u32);
@@ -518,6 +526,11 @@ impl Bridge {
         } else {
             Side::Right
         };
+        (col, row, side)
+    }
+
+    fn pointer(&mut self, x: i32, y: i32, mask: u32) {
+        let (col, row, side) = self.cell_at(x, y);
         let pressed = mask & !self.mouse.mask;
         let released = self.mouse.mask & !mask;
         self.mouse.mask = mask;
@@ -599,10 +612,54 @@ impl Bridge {
         }
     }
 
+    /// High-resolution vertical wheel event: scrolls by whole lines (40 units
+    /// per line) or sends mouse-reporting wheel clicks (120 units per notch).
+    fn pointer_wheel(&mut self, x: i32, y: i32, dy: i32) {
+        if dy == 0 {
+            return;
+        }
+        let (col, row, side) = self.cell_at(x, y);
+        self.mouse.cell = Some((col, row, side));
+        self.update_link();
+        if self.reporting() {
+            let clicks = take_wheel_steps(
+                &mut self.mouse.wheel_pending,
+                dy,
+                molcajete_protocol::wheel::NOTCH,
+            );
+            if clicks != 0 {
+                let code = if clicks < 0 { 64 } else { 65 };
+                let mode = self.terminal.mode();
+                let bytes: Vec<u8> = (0..clicks.unsigned_abs())
+                    .filter_map(|_| {
+                        mouse::encode_report(MouseAction::Press(code), col, row, self.mods, mode)
+                    })
+                    .flatten()
+                    .collect();
+                if !bytes.is_empty() {
+                    self.send(bytes);
+                }
+            }
+            return;
+        }
+        let step = molcajete_protocol::wheel::NOTCH / WHEEL_LINES;
+        let lines = take_wheel_steps(&mut self.mouse.wheel_pending, dy, step);
+        if lines != 0 {
+            self.wheel_lines(lines);
+        }
+    }
+
     /// Wheel without mouse reporting: scroll the history, or send cursor
     /// keys to full-screen applications (alternate scroll mode, like
     /// xterm), so `less` and `man` scroll too.
     fn wheel(&mut self, up: bool) {
+        self.wheel_lines(if up { -WHEEL_LINES } else { WHEEL_LINES });
+    }
+
+    /// Scrolls by `delta_lines` (negative = up, positive = down).
+    fn wheel_lines(&mut self, delta_lines: i32) {
+        let up = delta_lines < 0;
+        let count = delta_lines.unsigned_abs() as usize;
         let mode = self.terminal.mode();
         if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
             if self.settings.read_only {
@@ -614,10 +671,9 @@ impl Bridge {
                 (false, true) => b"\x1bOB",
                 (false, false) => b"\x1b[B",
             };
-            self.send(arrow.repeat(WHEEL_LINES as usize));
+            self.send(arrow.repeat(count));
         } else {
-            self.terminal
-                .scroll(if up { WHEEL_LINES } else { -WHEEL_LINES });
+            self.terminal.scroll(-delta_lines);
             self.mark_dirty();
         }
     }
@@ -779,6 +835,19 @@ async fn sleep_until(deadline: Option<Instant>) {
     }
 }
 
+fn take_wheel_steps(pending: &mut i32, delta: i32, step: i32) -> i32 {
+    if delta == 0 {
+        return 0;
+    }
+    if *pending != 0 && pending.signum() != delta.signum() {
+        *pending = 0;
+    }
+    *pending += delta;
+    let steps = *pending / step;
+    *pending -= steps * step;
+    steps
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -790,5 +859,26 @@ mod tests {
             paste_bytes("ls\x1b[201~\n", true),
             b"\x1b[200~ls[201~\n\x1b[201~"
         );
+    }
+
+    #[test]
+    fn wheel_steps_accumulate_and_reset_on_reversal() {
+        let mut pending = 0;
+        let line_step = molcajete_protocol::wheel::NOTCH / WHEEL_LINES;
+        assert_eq!(line_step, 40);
+        assert_eq!(take_wheel_steps(&mut pending, 20, line_step), 0);
+        assert_eq!(take_wheel_steps(&mut pending, 20, line_step), 1);
+        assert_eq!(take_wheel_steps(&mut pending, 120, line_step), 3);
+        // Reversing direction clears the previous remainder.
+        assert_eq!(take_wheel_steps(&mut pending, 30, line_step), 0);
+        assert_eq!(take_wheel_steps(&mut pending, -30, line_step), 0);
+        assert_eq!(take_wheel_steps(&mut pending, -10, line_step), -1);
+        // Mouse-reporting mode accumulates full 120-unit notches.
+        let mut reporting = 0;
+        let notch = molcajete_protocol::wheel::NOTCH;
+        assert_eq!(take_wheel_steps(&mut reporting, 60, notch), 0);
+        assert_eq!(take_wheel_steps(&mut reporting, 60, notch), 1);
+        assert_eq!(take_wheel_steps(&mut reporting, -240, notch), -2);
+        assert_eq!(take_wheel_steps(&mut reporting, 0, notch), 0);
     }
 }

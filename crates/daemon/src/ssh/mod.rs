@@ -97,6 +97,9 @@ pub async fn run(
         .with_protocol("ssh")
         .with_pacing(Pacing::TERMINAL);
     session::send_name(writer.buffer(), &settings.hostname);
+    writer
+        .buffer()
+        .push_str(&molcajete_protocol::wheel::announce(true));
     display.resize(info.width, info.height, writer.buffer());
     paint_background(&mut display, &mut writer, background);
     writer.flush().await?;

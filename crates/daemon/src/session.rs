@@ -12,7 +12,7 @@ use base64::Engine;
 use molcajete_protocol::camera::{self, CameraCodec};
 use molcajete_protocol::video::VideoCodec;
 use molcajete_protocol::{
-    Instruction, InstructionBuilder, Status, apply_time, page_visible, refresh,
+    Instruction, InstructionBuilder, Status, apply_time, page_visible, refresh, wheel,
 };
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
@@ -37,6 +37,13 @@ pub enum ClientEvent {
         x: i32,
         y: i32,
         mask: u32,
+    },
+    /// High-resolution or horizontal wheel event (`molcajete_protocol::wheel`).
+    Wheel {
+        x: i32,
+        y: i32,
+        dx: i32,
+        dy: i32,
     },
     /// X11 keysym pressed or released.
     Key {
@@ -227,6 +234,13 @@ impl InputDecoder {
                 y: int(1)?.clamp(0, i32::MAX as i64) as i32,
                 mask: int(2).unwrap_or(0).clamp(0, u32::MAX as i64) as u32,
             }),
+            wheel::OPCODE => {
+                let x = int(0)?.clamp(0, i32::MAX as i64) as i32;
+                let y = int(1)?.clamp(0, i32::MAX as i64) as i32;
+                let dx = int(2)?.clamp(-wheel::MAX_UNITS as i64, wheel::MAX_UNITS as i64) as i32;
+                let dy = int(3)?.clamp(-wheel::MAX_UNITS as i64, wheel::MAX_UNITS as i64) as i32;
+                (dx != 0 || dy != 0).then_some(ClientEvent::Wheel { x, y, dx, dy })
+            }
             "key" => Some(ClientEvent::Key {
                 keysym: int(0)?.clamp(0, u32::MAX as i64) as u32,
                 pressed: ins.arg(1) == "1",
@@ -760,6 +774,30 @@ mod tests {
                 mask: 5
             })
         );
+        assert_eq!(
+            d.decode(&ins(&wheel::instruction(15, 25, -33, 120)), &mut out),
+            Some(ClientEvent::Wheel {
+                x: 15,
+                y: 25,
+                dx: -33,
+                dy: 120,
+            })
+        );
+        assert_eq!(
+            d.decode(&ins(&wheel::instruction(15, 25, 5000, -5000)), &mut out),
+            Some(ClientEvent::Wheel {
+                x: 15,
+                y: 25,
+                dx: wheel::MAX_UNITS,
+                dy: -wheel::MAX_UNITS,
+            })
+        );
+        assert_eq!(
+            d.decode(&ins(&wheel::instruction(15, 25, 0, 0)), &mut out),
+            None
+        );
+        assert_eq!(d.decode(&ins("5.wheel,2.10,2.20,2.30;"), &mut out), None);
+        assert_eq!(d.decode(&ins("5.wheel,2.10,2.20,1.x,1.1;"), &mut out), None);
         assert_eq!(
             d.decode(&ins("3.key,5.65293,1.1;"), &mut out),
             Some(ClientEvent::Key {

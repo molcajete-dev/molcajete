@@ -6,6 +6,7 @@ pub mod keysym;
 use std::collections::HashMap;
 
 use molcajete_protocol::MouseButtons;
+use molcajete_protocol::wheel::{MAX_UNITS, NOTCH};
 
 /// Who composes text typed with an input method (Hangul, …).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -530,6 +531,57 @@ impl WheelAccumulator {
         let clicks = self.pending.trunc();
         self.pending -= clicks;
         clicks as i32
+    }
+
+    /// Discards any accumulated sub-step movement.
+    pub fn reset(&mut self) {
+        self.pending = 0.0;
+    }
+
+    /// Converts a wheel event delta on one axis into signed `WHEEL_DELTA`
+    /// units ([`NOTCH`] = 120 per standard notch, clamped to
+    /// `[-MAX_UNITS, MAX_UNITS]`). Preserves sub-notch movement for smooth
+    /// scrolling when the server supports `molcajete_protocol::wheel`.
+    pub fn push_units(&mut self, delta: f64, delta_mode: u32) -> i32 {
+        if delta == 0.0 || !delta.is_finite() {
+            return 0;
+        }
+        if self.pending.signum() != delta.signum() {
+            self.pending = 0.0;
+        }
+        let notch = f64::from(NOTCH);
+        match delta_mode {
+            DOM_DELTA_PAGE => {
+                self.pending = 0.0;
+                let notches = delta.abs().round().max(1.0);
+                ((notches * notch).copysign(delta) as i32).clamp(-MAX_UNITS, MAX_UNITS)
+            }
+            DOM_DELTA_LINE => {
+                if delta.fract() == 0.0 {
+                    self.pending = 0.0;
+                }
+                self.pending += delta * (notch / Self::NOTCH_LINES);
+                let units = (self.pending.trunc() as i32).clamp(-MAX_UNITS, MAX_UNITS);
+                if units.abs() == MAX_UNITS {
+                    self.pending = 0.0;
+                } else {
+                    self.pending -= f64::from(units);
+                }
+                units
+            }
+            _ => {
+                if delta.abs() >= Self::STEP_PIXELS {
+                    self.pending = 0.0;
+                    let notches = (delta.abs() / Self::NOTCH_PIXELS).round().max(1.0);
+                    ((notches * notch).copysign(delta) as i32).clamp(-MAX_UNITS, MAX_UNITS)
+                } else {
+                    self.pending += delta * (notch / Self::STEP_PIXELS);
+                    let units = (self.pending.trunc() as i32).clamp(-MAX_UNITS, MAX_UNITS);
+                    self.pending -= f64::from(units);
+                    units
+                }
+            }
+        }
     }
 }
 
@@ -1130,6 +1182,91 @@ mod tests {
         let events = [(-50.0, PIXELS), (0.0, PIXELS), (f64::NAN, PIXELS)];
         assert_eq!(wheel(&mut w, &events), [0, 0, 0]);
         assert_eq!(w.push(-10.0, PIXELS), -1);
+    }
+
+    fn wheel_units(w: &mut WheelAccumulator, events: &[(f64, u32)]) -> Vec<i32> {
+        events.iter().map(|&(d, m)| w.push_units(d, m)).collect()
+    }
+
+    #[test]
+    fn push_units_maps_discrete_notches_and_pages() {
+        let mut w = WheelAccumulator::default();
+        assert_eq!(
+            wheel_units(
+                &mut w,
+                &[
+                    (100.0, PIXELS),
+                    (120.0, PIXELS),
+                    (150.0, PIXELS),
+                    (200.0, PIXELS),
+                    (300.0, PIXELS),
+                    (-120.0, PIXELS),
+                ]
+            ),
+            [120, 120, 120, 240, 360, -120]
+        );
+        assert_eq!(
+            wheel_units(&mut w, &[(1.0, PAGES), (-1.0, PAGES), (2.0, PAGES)]),
+            [120, -120, 240]
+        );
+    }
+
+    #[test]
+    fn push_units_preserves_smooth_deltas_and_lines() {
+        let mut w = WheelAccumulator::default();
+        assert_eq!(w.push_units(4.0, PIXELS), 9);
+
+        let mut w = WheelAccumulator::default();
+        assert_eq!(wheel_units(&mut w, &[(15.0, PIXELS); 4]), [33, 34, 34, 34]);
+
+        // Sub-unit pixel deltas accumulate until they reach 1 unit.
+        let mut w = WheelAccumulator::default();
+        assert_eq!(wheel_units(&mut w, &[(0.3, PIXELS), (0.3, PIXELS)]), [0, 1]);
+
+        // Line mode converts 3 lines to 120 units (40 per line).
+        let mut w = WheelAccumulator::default();
+        assert_eq!(
+            wheel_units(&mut w, &[(1.0, LINES), (3.0, LINES), (-1.0, LINES)]),
+            [40, 120, -40]
+        );
+        // Firefox high-resolution line fractions (eighths of a 3-line notch).
+        let mut w = WheelAccumulator::default();
+        assert_eq!(wheel_units(&mut w, &[(0.375, LINES); 8]), [15; 8]);
+    }
+
+    #[test]
+    fn push_units_drops_remainder_on_notch_reversal_and_clamps() {
+        let mut w = WheelAccumulator::default();
+        // A discrete notch clears any prior smooth remainder.
+        assert_eq!(
+            wheel_units(&mut w, &[(0.3, PIXELS), (100.0, PIXELS), (0.3, PIXELS)]),
+            [0, 120, 0]
+        );
+        // Reversing direction clears the previous remainder immediately.
+        let mut w = WheelAccumulator::default();
+        assert_eq!(
+            wheel_units(&mut w, &[(0.3, PIXELS), (-0.3, PIXELS), (-0.3, PIXELS)]),
+            [0, 0, -1]
+        );
+        // Zero and non-finite inputs leave pending state untouched.
+        let mut w = WheelAccumulator::default();
+        assert_eq!(
+            wheel_units(
+                &mut w,
+                &[
+                    (0.3, PIXELS),
+                    (0.0, PIXELS),
+                    (f64::NAN, PIXELS),
+                    (0.3, PIXELS)
+                ]
+            ),
+            [0, 0, 0, 1]
+        );
+        // Large deltas clamp to MAX_UNITS.
+        assert_eq!(w.push_units(5000.0, PIXELS), MAX_UNITS);
+        assert_eq!(w.push_units(-5000.0, PIXELS), -MAX_UNITS);
+        assert_eq!(w.push_units(50.0, LINES), MAX_UNITS);
+        assert_eq!(w.push_units(-50.0, PAGES), -MAX_UNITS);
     }
 
     #[test]

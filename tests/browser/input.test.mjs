@@ -54,12 +54,14 @@ async function open(mode) {
     window.sent = [];
     window.mice = [];
     window.mousePoints = [];
+    window.wheels = [];
     window.sizes = [];
     window.zooms = [];
     // Keys and button masks together, in the order they went out.
     window.wire = [];
     const keyIns = /3\.key,\d+\.(\d+),1\.([01]);/g;
     const mouseIns = /5\.mouse,\d+\.(\d+),\d+\.(\d+),\d+\.(\d+);/g;
+    const wheelIns = /5\.wheel,\d+\.(-?\d+),\d+\.(-?\d+),\d+\.(-?\d+),\d+\.(-?\d+);/g;
     const sizeIns = /4\.size,\d+\.(\d+),\d+\.(\d+);/g;
     // Main-thread mode: `key` instructions on the tunnel.
     // Worker mode: the worker, to hand it what the server says.
@@ -91,6 +93,9 @@ async function open(mode) {
           window.mice.push(Number(mask));
           window.mousePoints.push([Number(x), Number(y), Number(mask)]);
           window.wire.push(Number(mask));
+        }
+        for (const [, x, y, dx, dy] of data.matchAll(wheelIns)) {
+          window.wheels.push([Number(x), Number(y), Number(dx), Number(dy)]);
         }
         for (const [, w, h] of data.matchAll(sizeIns)) {
           window.sizes.push([Number(w), Number(h)]);
@@ -127,6 +132,8 @@ window.ready = true;
       self.postMessage({ type: "event", event: "test-key", detail: keysym + (pressed === "1" ? " down" : " up") });
     for (const [, x, y, mask] of data.matchAll(/5\\.mouse,\\d+\\.(\\d+),\\d+\\.(\\d+),\\d+\\.(\\d+);/g))
       self.postMessage({ type: "event", event: "test-mouse", detail: [Number(x), Number(y), Number(mask)] });
+    for (const [, x, y, dx, dy] of data.matchAll(/5\\.wheel,\\d+\\.(-?\\d+),\\d+\\.(-?\\d+),\\d+\\.(-?\\d+),\\d+\\.(-?\\d+);/g))
+      self.postMessage({ type: "event", event: "test-wheel", detail: [Number(x), Number(y), Number(dx), Number(dy)] });
     for (const [, w, h] of data.matchAll(/4\\.size,\\d+\\.(\\d+),\\d+\\.(\\d+);/g))
       self.postMessage({ type: "event", event: "test-size", detail: [Number(w), Number(h)] });
   }
@@ -156,6 +163,7 @@ ${source}`,
         window.mice.push(mask);
         window.mousePoints.push([x, y, mask]);
       }
+      if (type === "test-wheel") window.wheels.push(detail);
       if (type === "test-size") window.sizes.push(detail);
       if (type === "test-key" || type === "test-mouse") window.wire.push(type === "test-mouse" ? detail[2] : detail);
       if (type === "zoom") window.zooms.push(detail.delta);
@@ -930,6 +938,75 @@ for (const mode of ["worker", "main"]) {
     clicks(WHEEL_DOWN, 1),
     `${mode}: four moves of 15 px add up to one click`,
   );
+
+  // Once the server announces `wheel,1;`, horizontal and smooth deltas go out
+  // directly as `wheel,<x>,<y>,<dx>,<dy>;` instead of discrete `mouse` clicks.
+  const wheels = async (actions) => {
+    await page.evaluate(() => {
+      window.wheels = [];
+      window.mice = [];
+    });
+    await actions();
+    await page.waitForTimeout(100);
+    return page.evaluate(() => ({ wheels: window.wheels, mice: window.mice }));
+  };
+  const wheelXY = (deltaX, deltaY, deltaMode = 0) =>
+    page.evaluate(
+      ([deltaX, deltaY, deltaMode]) => {
+        const init = { deltaX, deltaY, deltaMode, bubbles: true, cancelable: true };
+        document.querySelector("canvas").dispatchEvent(new WheelEvent("wheel", init));
+      },
+      [deltaX, deltaY, deltaMode],
+    );
+  await receive(["wheel", 1]);
+  {
+    const h = await wheels(() => wheelXY(15, 0));
+    assert.deepEqual(h.mice, [], `${mode}: horizontal wheel emits no mouse scroll clicks`);
+    assert.equal(h.wheels.length, 1, `${mode}: horizontal wheel emits one wheel instruction`);
+    assert.deepEqual(h.wheels[0].slice(2), [33, 0], `${mode}: horizontal 15 px -> dx 33, dy 0`);
+
+    const v = await wheels(() => wheelXY(0, 4));
+    assert.equal(v.wheels.length, 1, `${mode}: smooth vertical delta emits immediately`);
+    assert.deepEqual(v.wheels[0].slice(2), [0, 9], `${mode}: smooth vertical 4 px -> dy 9`);
+
+    const diag = await wheels(() => wheelXY(-15, 15));
+    assert.equal(diag.wheels.length, 1, `${mode}: diagonal wheel emits a single instruction`);
+    assert.ok(diag.wheels[0][2] < 0 && diag.wheels[0][3] > 0, `${mode}: diagonal wheel preserves both signs`);
+
+    const notches = await wheels(async () => {
+      await wheelXY(100, -120);
+    });
+    assert.deepEqual(notches.wheels[0].slice(2), [120, -120], `${mode}: discrete notches map to ±120`);
+
+    const modes = await wheels(async () => {
+      await wheelXY(0, 1, DOM_DELTA_LINE);
+      await wheelXY(0, 3, DOM_DELTA_LINE);
+      await wheelXY(-1, 0, DOM_DELTA_PAGE);
+    });
+    assert.deepEqual(
+      modes.wheels.map((w) => w.slice(2)),
+      [
+        [0, 40],
+        [0, 120],
+        [-120, 0],
+      ],
+      `${mode}: line and page modes scale to WHEEL_DELTA units`,
+    );
+
+    // Desktop trackpad mode forwards horizontal two-finger drag deltas as `wheel`.
+    await page.evaluate(() => window.session.set_touch_mode("trackpad"));
+    const trackpadH = await wheels(async () => {
+      await touch("touchStart", [150, 100]);
+      await touch("touchStart", [150, 100], [150, 140]);
+      for (const x of [120, 90, 60]) await touch("touchMove", [x, 100], [x, 140]);
+      await touch("touchEnd");
+    });
+    assert.ok(
+      trackpadH.wheels.some(([, , dx]) => dx > 0),
+      `${mode}: two-finger horizontal trackpad drag emits wheel dx > 0`,
+    );
+    await page.evaluate(() => window.session.set_touch_mode("direct"));
+  }
 
   // A terminal says where its text cursor is, and what the local IME is
   // composing shows there until the composition ends: a cell of 8×16 at

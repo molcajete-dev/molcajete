@@ -279,7 +279,9 @@ pub struct Inner {
     text_cursor: Option<TextCursor>,
     /// Modifiers held from the page (see [`Inner::hold_modifier`]).
     held: HeldModifiers,
-    wheel: WheelAccumulator,
+    wheel_x: WheelAccumulator,
+    wheel_y: WheelAccumulator,
+    wheel_supported: bool,
     mouse: (i32, i32, MouseButtons),
     last_sync_ack: Option<i64>,
     handler: Option<js_sys::Function>,
@@ -584,7 +586,9 @@ impl Inner {
                 composition: None,
                 text_cursor: None,
                 held: HeldModifiers::default(),
-                wheel: WheelAccumulator::default(),
+                wheel_x: WheelAccumulator::default(),
+                wheel_y: WheelAccumulator::default(),
+                wheel_supported: false,
                 mouse: (0, 0, MouseButtons::default()),
                 last_sync_ack: None,
                 handler: None,
@@ -993,6 +997,9 @@ impl Inner {
         self.ping_sent_at = None;
         self.rtt_ms = None;
         self.unstable = false;
+        self.wheel_supported = false;
+        self.wheel_x.reset();
+        self.wheel_y.reset();
         if self.state != State::Idle {
             self.set_state(State::Disconnected);
         }
@@ -1608,6 +1615,14 @@ impl Inner {
                     ("format", format.map_or(JsValue::NULL, JsValue::from_str)),
                 ]),
             ),
+            S::Wheel { .. } if self.replaying => {}
+            S::Wheel { supported } => {
+                if self.wheel_supported != supported {
+                    self.wheel_supported = supported;
+                    self.wheel_x.reset();
+                    self.wheel_y.reset();
+                }
+            }
             S::Nest { .. } | S::Nop | S::Ready { .. } | S::Required | S::Unknown { .. } => {}
         }
     }
@@ -2294,9 +2309,18 @@ impl Inner {
         self.on_pointer(event);
     }
 
-    /// Mouse wheel with DOM `deltaY` / `deltaMode`.
-    pub fn wheel(&mut self, delta_y: f64, delta_mode: u32) {
-        let clicks = self.wheel.push(delta_y, delta_mode);
+    /// Mouse wheel with DOM `deltaX` / `deltaY` / `deltaMode`.
+    pub fn wheel(&mut self, delta_x: f64, delta_y: f64, delta_mode: u32) {
+        if self.wheel_supported {
+            let dx = self.wheel_x.push_units(delta_x, delta_mode);
+            let dy = self.wheel_y.push_units(delta_y, delta_mode);
+            if (dx != 0 || dy != 0) && self.is_connected() {
+                let (x, y, _) = self.mouse;
+                self.send(&molcajete_protocol::wheel::instruction(x, y, dx, dy));
+            }
+            return;
+        }
+        let clicks = self.wheel_y.push(delta_y, delta_mode);
         let (x, y, buttons) = self.mouse;
         let bit = if clicks < 0 {
             MouseButtons::SCROLL_UP
@@ -2316,7 +2340,7 @@ impl Inner {
         // Firefox reports a notch in lines only to pages that read
         // `deltaMode` before the deltas, and in pixels otherwise.
         let delta_mode = event.delta_mode();
-        self.wheel(event.delta_y(), delta_mode);
+        self.wheel(event.delta_x(), event.delta_y(), delta_mode);
     }
 
     /// `keydown`; returns whether the event was consumed (and should have
