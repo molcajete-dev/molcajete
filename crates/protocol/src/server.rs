@@ -391,6 +391,12 @@ pub enum ServerInstruction<'a> {
         frames: u32,
         apply_time: bool,
     },
+    /// Whether the server accepts high-resolution / horizontal `wheel`
+    /// instructions (molcajeted extension, [`crate::wheel`]). Stock guacd
+    /// never sends it.
+    Wheel {
+        supported: bool,
+    },
     /// Any opcode this decoder does not know about.
     Unknown {
         opcode: &'a str,
@@ -763,6 +769,9 @@ impl<'a> ServerInstruction<'a> {
                 height: d.i32(4)?,
                 foreground: d.s(5),
                 background: d.s(6),
+            },
+            crate::wheel::OPCODE => S::Wheel {
+                supported: crate::wheel::parse_announce(d.s(0)).unwrap_or(false),
             },
             other => S::Unknown { opcode: other },
         })

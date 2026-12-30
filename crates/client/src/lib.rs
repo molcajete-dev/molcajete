@@ -85,11 +85,11 @@ mod wasm_api {
             self.run(|inner| inner.pointer(x, y, buttons));
         }
 
-        /// Wheel event (`deltaY`, `deltaMode`). Read `deltaMode` first:
-        /// Firefox reports a notch in lines only then, and in pixels
+        /// Wheel event (`deltaX`, `deltaY`, `deltaMode`). Read `deltaMode`
+        /// first: Firefox reports a notch in lines only then, and in pixels
         /// otherwise.
-        pub fn wheel(&self, delta_y: f64, delta_mode: u32) {
-            self.run(|inner| inner.wheel(delta_y, delta_mode));
+        pub fn wheel(&self, delta_x: f64, delta_y: f64, delta_mode: u32) {
+            self.run(|inner| inner.wheel(delta_x, delta_y, delta_mode));
         }
 
         /// `keydown`; returns whether the default action should be prevented.

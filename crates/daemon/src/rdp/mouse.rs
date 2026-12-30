@@ -3,6 +3,7 @@
 
 use ironrdp_pdu::input::MousePdu;
 use ironrdp_pdu::input::mouse::PointerFlags;
+use molcajete_protocol::wheel;
 
 const LEFT: u32 = 1;
 const MIDDLE: u32 = 2;
@@ -12,6 +13,10 @@ const WHEEL_DOWN: u32 = 16;
 
 /// Rotation units of one wheel notch (`WHEEL_DELTA` on Windows).
 const WHEEL_NOTCH: i16 = 120;
+
+/// Maximum magnitude per `MousePdu` wheel event (2 notches). Stays strictly
+/// inside `MousePdu::WHEEL_ROTATION_RANGE` (`-256..=255`).
+const MAX_PDU_WHEEL_UNITS: i32 = 240;
 
 const BUTTONS: [(u32, PointerFlags); 3] = [
     (LEFT, PointerFlags::LEFT_BUTTON),
@@ -78,6 +83,57 @@ impl Mouse {
         self.mask = mask;
         self.positioned = true;
         events
+    }
+
+    /// Translates signed high-resolution wheel deltas (`dx` right-positive,
+    /// `dy` down-positive, in `WHEEL_DELTA` units of 120 per notch) into RDP
+    /// `VERTICAL_WHEEL` / `HORIZONTAL_WHEEL` PDUs without altering button state.
+    pub fn wheel(&mut self, x: u16, y: u16, dx: i32, dy: i32) -> Vec<MousePdu> {
+        let dx = dx.clamp(-wheel::MAX_UNITS, wheel::MAX_UNITS);
+        let dy = dy.clamp(-wheel::MAX_UNITS, wheel::MAX_UNITS);
+        if dx == 0 && dy == 0 {
+            return Vec::new();
+        }
+        let mut events = Vec::new();
+        if !self.positioned || (x, y) != (self.x, self.y) {
+            events.push(MousePdu {
+                flags: PointerFlags::MOVE,
+                number_of_wheel_rotation_units: 0,
+                x_position: x,
+                y_position: y,
+            });
+            self.x = x;
+            self.y = y;
+            self.positioned = true;
+        }
+        if dy != 0 {
+            // RDP PTRFLAGS_WHEEL uses positive = up, opposite to DOM deltaY.
+            push_wheel_axis(&mut events, x, y, PointerFlags::VERTICAL_WHEEL, -dy);
+        }
+        if dx != 0 {
+            // RDP PTRFLAGS_HWHEEL uses positive = right, matching DOM deltaX.
+            push_wheel_axis(&mut events, x, y, PointerFlags::HORIZONTAL_WHEEL, dx);
+        }
+        events
+    }
+}
+
+fn push_wheel_axis(
+    events: &mut Vec<MousePdu>,
+    x: u16,
+    y: u16,
+    flags: PointerFlags,
+    mut units: i32,
+) {
+    while units != 0 {
+        let step = units.clamp(-MAX_PDU_WHEEL_UNITS, MAX_PDU_WHEEL_UNITS) as i16;
+        events.push(MousePdu {
+            flags,
+            number_of_wheel_rotation_units: step,
+            x_position: x,
+            y_position: y,
+        });
+        units -= i32::from(step);
     }
 }
 

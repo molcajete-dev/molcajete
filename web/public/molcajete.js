@@ -663,7 +663,7 @@ export class MolcajeteSession {
         pointer(start, 0);
       }
       // The text follows the finger: moving it up shows what comes after.
-      if (gesture.kind === "scroll") this.call("wheel", gesture.at.y - at.y, 0);
+      if (gesture.kind === "scroll") this.call("wheel", 0, gesture.at.y - at.y, 0);
       else if (gesture.kind === "select") pointer(at, 1);
       gesture.at = at;
     }, capture);
@@ -736,7 +736,7 @@ export class MolcajeteSession {
         this.call("pointer", a.x, a.y, 0);
       } else if (a.kind === "wheel") {
         this.call("pointer", a.x, a.y, 0);
-        this.call("wheel", a.dy, 0);
+        this.call("wheel", a.dx, a.dy, 0);
       } else if (a.kind === "haptic") {
         navigator.vibrate?.(10);
       }
@@ -951,7 +951,7 @@ export class MolcajeteSession {
       // Firefox reports a notch in lines only to pages that read deltaMode
       // before the deltas, and in pixels otherwise.
       const deltaMode = e.deltaMode;
-      this.#post("wheel", e.deltaY, deltaMode);
+      this.#post("wheel", e.deltaX, e.deltaY, deltaMode);
     }, { passive: false });
     this.#listen(canvas, "contextmenu", (e) => e.preventDefault());
     this.#listen(this.#container, "contextmenu", (e) => e.preventDefault(), { capture: true });

@@ -6,6 +6,7 @@ pub mod keysym;
 use std::collections::HashMap;
 
 use molcajete_protocol::MouseButtons;
+use molcajete_protocol::wheel::{MAX_UNITS, NOTCH};
 
 /// Who composes text typed with an input method (Hangul, …).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -530,6 +531,57 @@ impl WheelAccumulator {
         let clicks = self.pending.trunc();
         self.pending -= clicks;
         clicks as i32
+    }
+
+    /// Discards any accumulated sub-step movement.
+    pub fn reset(&mut self) {
+        self.pending = 0.0;
+    }
+
+    /// Converts a wheel event delta on one axis into signed `WHEEL_DELTA`
+    /// units ([`NOTCH`] = 120 per standard notch, clamped to
+    /// `[-MAX_UNITS, MAX_UNITS]`). Preserves sub-notch movement for smooth
+    /// scrolling when the server supports `molcajete_protocol::wheel`.
+    pub fn push_units(&mut self, delta: f64, delta_mode: u32) -> i32 {
+        if delta == 0.0 || !delta.is_finite() {
+            return 0;
+        }
+        if self.pending.signum() != delta.signum() {
+            self.pending = 0.0;
+        }
+        let notch = f64::from(NOTCH);
+        match delta_mode {
+            DOM_DELTA_PAGE => {
+                self.pending = 0.0;
+                let notches = delta.abs().round().max(1.0);
+                ((notches * notch).copysign(delta) as i32).clamp(-MAX_UNITS, MAX_UNITS)
+            }
+            DOM_DELTA_LINE => {
+                if delta.fract() == 0.0 {
+                    self.pending = 0.0;
+                }
+                self.pending += delta * (notch / Self::NOTCH_LINES);
+                let units = (self.pending.trunc() as i32).clamp(-MAX_UNITS, MAX_UNITS);
+                if units.abs() == MAX_UNITS {
+                    self.pending = 0.0;
+                } else {
+                    self.pending -= f64::from(units);
+                }
+                units
+            }
+            _ => {
+                if delta.abs() >= Self::STEP_PIXELS {
+                    self.pending = 0.0;
+                    let notches = (delta.abs() / Self::NOTCH_PIXELS).round().max(1.0);
+                    ((notches * notch).copysign(delta) as i32).clamp(-MAX_UNITS, MAX_UNITS)
+                } else {
+                    self.pending += delta * (notch / Self::STEP_PIXELS);
+                    let units = (self.pending.trunc() as i32).clamp(-MAX_UNITS, MAX_UNITS);
+                    self.pending -= f64::from(units);
+                    units
+                }
+            }
+        }
     }
 }
 

@@ -190,6 +190,9 @@ async fn run_session(
     session::enable_video(&mut display, info);
     crate::resume::establish(writer);
     session::send_name(writer.buffer(), &server.name);
+    writer
+        .buffer()
+        .push_str(&molcajete_protocol::wheel::announce(true));
     display.resize(server.width as u32, server.height as u32, writer.buffer());
     writer.flush().await?;
     rfb_writer
@@ -211,6 +214,7 @@ async fn run_session(
     let mut frame_pending = false;
     // What the client holds down, to let go of when it goes away.
     let mut held = Held::default();
+    let mut wheel = VncWheel::default();
     let frame_timer = tokio::time::sleep(Duration::from_secs(3600));
     tokio::pin!(frame_timer);
     let mut keepalive = tokio::time::interval(Duration::from_secs(5));
@@ -296,6 +300,19 @@ async fn run_session(
                         held.pointer = (x, y, mask as u8);
                         rfb_writer.pointer(x, y, mask as u8).await?;
                     }
+                    Some(ClientEvent::Wheel { x, y, dx, dy }) if !settings.read_only => {
+                        let (clicks_x, clicks_y) = wheel.push(dx, dy);
+                        if clicks_x != 0 || clicks_y != 0 {
+                            let x = x.min(u16::MAX as i32) as u16;
+                            let y = y.min(u16::MAX as i32) as u16;
+                            let base = held.pointer.2 & 0x07;
+                            held.pointer = (x, y, base);
+                            send_wheel_clicks(&mut rfb_writer, x, y, base, clicks_y, 0x08, 0x10)
+                                .await?;
+                            send_wheel_clicks(&mut rfb_writer, x, y, base, clicks_x, 0x20, 0x40)
+                                .await?;
+                        }
+                    }
                     Some(ClientEvent::Key { keysym, pressed }) if !settings.read_only => {
                         if pressed {
                             held.keys.insert(keysym);
@@ -339,13 +356,18 @@ async fn run_session(
                     }
                     Some(ClientEvent::Disconnect) => break Ok(()),
                     Some(ClientEvent::Detached) => {
+                        wheel.reset();
                         detach_client(&mut held, &mut rfb_writer, &mut display).await?;
                     }
                     Some(ClientEvent::Attached(attach))
                         if crate::resume::take_over(writer, &attach).await =>
                     {
+                        wheel.reset();
                         let info = attach.info();
                         session::send_name(writer.buffer(), &server.name);
+                        writer
+                            .buffer()
+                            .push_str(&molcajete_protocol::wheel::announce(true));
                         session::attach_display(&mut display, info, writer.buffer());
                         if !settings.disable_resize {
                             let w = info.width.min(u16::MAX as u32) as u16;
@@ -444,6 +466,65 @@ struct Held {
     keys: std::collections::HashSet<u32>,
     /// Position and button mask last sent.
     pointer: (u16, u16, u8),
+}
+
+/// Accumulates high-resolution `wheel` deltas into discrete RFB scroll clicks.
+#[derive(Debug, Default)]
+struct VncWheel {
+    pending_x: i32,
+    pending_y: i32,
+}
+
+impl VncWheel {
+    fn push(&mut self, dx: i32, dy: i32) -> (i32, i32) {
+        (
+            accumulate_notch(&mut self.pending_x, dx),
+            accumulate_notch(&mut self.pending_y, dy),
+        )
+    }
+
+    fn reset(&mut self) {
+        self.pending_x = 0;
+        self.pending_y = 0;
+    }
+}
+
+fn accumulate_notch(pending: &mut i32, delta: i32) -> i32 {
+    if delta == 0 {
+        return 0;
+    }
+    if *pending != 0 && pending.signum() != delta.signum() {
+        *pending = 0;
+    }
+    *pending += delta;
+    let notch = molcajete_protocol::wheel::NOTCH;
+    let clicks = *pending / notch;
+    *pending -= clicks * notch;
+    clicks
+}
+
+async fn send_wheel_clicks(
+    rfb_writer: &mut rfb::RfbWriter,
+    x: u16,
+    y: u16,
+    base_mask: u8,
+    clicks: i32,
+    negative_bit: u8,
+    positive_bit: u8,
+) -> anyhow::Result<()> {
+    if clicks == 0 {
+        return Ok(());
+    }
+    let bit = if clicks < 0 {
+        negative_bit
+    } else {
+        positive_bit
+    };
+    for _ in 0..clicks.unsigned_abs() {
+        rfb_writer.pointer(x, y, base_mask | bit).await?;
+        rfb_writer.pointer(x, y, base_mask).await?;
+    }
+    Ok(())
 }
 
 /// Encodes pending changes and ends the frame (if there was anything to send).

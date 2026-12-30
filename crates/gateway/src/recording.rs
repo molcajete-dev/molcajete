@@ -115,7 +115,7 @@ impl Encoder {
     pub fn server_instruction(&mut self, raw: &RawInstruction<'_>, now_ms: i64) {
         let stream = |index: usize| raw.arg(index).parse::<i32>().ok();
         match raw.opcode() {
-            "" | "filesystem" | "undefine" | "get-error" | "audio-input" | "camera" => {}
+            "" | "filesystem" | "undefine" | "get-error" | "audio-input" | "camera" | "wheel" => {}
             "mouse" if self.skip_daemon_mouse => {}
             "body" => self.file_streams.extend(stream(1)),
             "file" => self.file_streams.extend(stream(0)),
